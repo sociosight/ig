@@ -60,7 +60,9 @@ infrastructure. All examples use the canonical development container.
    admission enables JIT for **all valid IS identities**, not just the administrator.
    It never grants an admin role. Legacy password/Google settings are preserved;
    configure the desired IS-only policy through the existing admin settings API.
-8. Configure tenant providers separately:
+8. Sign in as the tenant admin and configure providers in
+   [Tenant Settings → AI Providers](tenant-settings.md#configure-a-provider).
+   Bootstrap operators can use the CLI from the development container.
 
    ```sh
    docker compose -f compose.yaml -f compose.dev.yaml exec ig \

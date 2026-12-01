@@ -11,7 +11,8 @@ enabling a tenant. No live generation was performed during implementation.
 
 ## Tenant configuration
 
-Use the existing generic tool unchanged:
+Configure Alibaba through [Tenant Settings → AI Providers](../tenant-settings.md#configure-a-provider).
+Bootstrap operators can use the same configuration service through the CLI.
 
 ```sh
 python scripts/configure-tenant-provider.py --tenant-slug <tenant-slug> --provider alibaba
@@ -36,8 +37,8 @@ The base URL must be an HTTPS **origin**, without path/query/userinfo. Workspace
 is part of the hostname. Use the workspace endpoint from the same region as the
 API key and available model. Singapore is the intended initial environment; there
 is no global region/key fallback and no global Alibaba API-key environment variable.
-Other regional origins may be configured explicitly. Existing image defaults
-remain untouched.
+The administration form accepts public workspace origins in the documented Model
+Studio regions. Existing image defaults remain intact. [Model Studio base URLs](https://www.alibabacloud.com/help/en/model-studio/base-url)
 
 Keep a provider's workspace/region stable while its operations are active;
 continuations recreate adapters from the tenant's current configuration. Moving

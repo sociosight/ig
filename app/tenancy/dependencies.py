@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit
+
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
@@ -92,3 +94,22 @@ def get_admin_tenant_context(
         )
 
     return context
+
+
+
+def require_same_origin_write(request: Request) -> None:
+    origin = request.headers.get("origin")
+    fetch_site = request.headers.get("sec-fetch-site")
+    allowed = fetch_site in {None, "same-origin", "none"}
+    if origin:
+        try:
+            parsed = urlsplit(origin)
+            # The development HTTPS proxy preserves the tenant Host while
+            # forwarding to Uvicorn over HTTP.
+            schemes = {request.url.scheme, "https"}
+            allowed = allowed and parsed.scheme in schemes and parsed.netloc == request.url.netloc
+            allowed = allowed and not (parsed.path or parsed.query or parsed.fragment)
+        except ValueError:
+            allowed = False
+    if not allowed:
+        raise HTTPException(403, "Cross-origin tenant settings change denied")

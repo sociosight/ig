@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, safeMessage } from "../api/client";
 import { getDriveCapability, getTenantInfo, saveDriveCapability,
     type DriveCapability, type TenantInfo } from "../api/tenantSettings";
-import { ProviderModelSettings } from "./ProviderModelSettings";
+import { ProviderSettings } from "./ProviderSettings";
 import { RetentionSettings } from "./RetentionSettings";
 
 type Access = { status: "loading" } | { status: "error"; message: string }
@@ -39,17 +39,6 @@ function DriveGovernance({ initial }: { initial: DriveCapability }) {
         </form>
         {error && <p className="settings-error" role="alert">{error}</p>}
         {message && <p role="status">{message}</p>}
-    </section>;
-}
-
-function ProviderSettings() {
-    return <section className="settings-card" aria-labelledby="provider-settings-title">
-        <h2 id="provider-settings-title">Providers / Generation settings</h2>
-        <p>Provider enablement and model defaults are tenant-scoped. Model choices below come from the registered catalog and this tenant’s policy.
-            An operator can update credentials, provider configuration and defaults using the supported tenant provider API
-            or <code>scripts/configure-tenant-provider.py</code>.</p>
-        <ProviderModelSettings />
-        <p>Provider secrets are not displayed or edited here.</p>
     </section>;
 }
 

@@ -11,7 +11,12 @@ import venv
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = ("ig-core", "ig-queue", "ig-storage")
+PACKAGES = {
+    "ig-core": (ROOT / "packages/ig-core", "ig_core"),
+    "ig-queue": (ROOT / "packages/ig-queue", "ig_queue"),
+    "ig-storage": (ROOT / "packages/ig-storage", "ig_storage"),
+    "ig-integration-client": (ROOT / "integrations/python", "ig_client"),
+}
 APP_IMPORTS = {"app", "fastapi", "sqlalchemy", "is", "nexus"}
 CORE_IMPORTS = {"redis", "rq", "vercel", "vercel_queue", "ig_queue", "ig_storage"}
 
@@ -64,8 +69,7 @@ def verify_package(package: str, directory: Path, env: dict[str, str]) -> None:
     def run(python, *arguments):
         subprocess.run([str(python), "-I", *arguments], cwd=directory, env=env, check=True)
 
-    source = ROOT / "packages" / package
-    module = package.replace("-", "_")
+    source, module = PACKAGES[package]
     print(f"\nValidating {package}", flush=True)
     # Build from a scratch copy so setuptools writes no build products to the checkout.
     build_source = directory / "source"
@@ -83,6 +87,15 @@ def verify_package(package: str, directory: Path, env: dict[str, str]) -> None:
     run(python, "-m", "pip", "install", str(wheel))
     run(python, "-m", "pip", "check")
     run(python, "-c", CHECK_IMPORT, module, str(ROOT))
+
+    if module == "ig_core":
+        for name in ("ig_core.media.speech", "ig_core.providers.openai.speech", "ig_core.providers.kling.video"):
+            run(python, "-c", CHECK_IMPORT, name, str(ROOT))
+    if module == "ig_client":
+        with ZipFile(wheel) as archive:
+            assert "ig_client/py.typed" in archive.namelist()
+        run(python, "-c", "from ig_client import IGClient; from ig_client.transport import RequestsTransport")
+        return
 
     # Only tests are made importable here. The source copy is never on sys.path.
     tests = directory / "tests"

@@ -18,7 +18,7 @@ window.actions=[];
 const member=new URL(location.href).searchParams.has('member');
 window.fetch=async(url,options={})=>{
  let body=[];
- if(url==='/v2/tenant/model-governance') body={providers:[]};
+ if(url==='/v2/tenant/providers/catalog') body={providers:[]};
  else if(url==='/v2/auth/me') body={user_id:'user',name:'User',email:'user@example.test'};
  else if(url==='/v2/tenant') body={tenant_id:'tenant-one',slug:'one',name:'One',membership:{role:member?'member':'admin'}};
  else if(url==='/v2/user/storage') {

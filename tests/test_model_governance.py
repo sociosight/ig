@@ -182,7 +182,11 @@ class GovernanceTests(contracts.ImageExecutionTestCase):
     def test_pinned_job_and_artifact_keep_model_after_default_change(self):
         self.config({"default_models": {"image": ALTERNATE}})
         job_id, selection = self.job(self.submit_image())
-        self.config({"default_models": {"image": LAST}})
+        self.admin()
+        response = self.client.put("/v2/tenant/providers/openai", json={
+            "model_policies": {"image": {"enabled_models": None, "default_model": LAST}},
+        })
+        self.assertEqual(response.status_code, 200, response.text)
         execute_job(job_id)
         self.assertEqual(self.provider.generate.call_args.args[0].model, ALTERNATE)
         with self.sessions() as db:

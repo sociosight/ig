@@ -24,7 +24,7 @@ window.drive={google_drive_enabled:false}; window.writes=[];window.calls=[];
 window.fetch=async(url,options={})=>{
  window.calls.push(url);
  const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
- if(url==='/v2/tenant/model-governance')return reply({providers:[{id:'example-provider',display_name:'example-provider',enabled:true,has_credentials:true,media:[{media_type:'video',restricted:false,default_model:'tenant-video-default',default_override:null,configuration_error:null,models:[{id:'tenant-video-default',display_name:'tenant-video-default',known:true,supported:true,enabled:true,available:true,usable:true,lifecycle:{deprecated:false,sunset_at:null,replacement_model:null}}]}]}]});
+ if(url==='/v2/tenant/providers/catalog')return reply({providers:[{id:'example-provider',display_name:'example-provider',enabled:true,configured:true,has_credentials:true,credentials_supplied:true,locally_validated:true,credential_fields:[],setting_fields:[],settings:{},media:[{media_type:'video',restricted:false,default_model:'tenant-video-default',default_override:null,configuration_error:null,models:[{id:'tenant-video-default',display_name:'tenant-video-default',known:true,supported:true,enabled:true,available:true,usable:true,lifecycle:{deprecated:false,sunset_at:null,replacement_model:null}}]}]}]});
  if(url==='/v2/auth/me')return reply({user_id:'user',name:'User',email:'personal@example.test'});
  if(url==='/v2/tenant')return reply({tenant_id:'tenant-one',name:'Studio One',slug:'studio-one',membership:{role:member?'member':'admin'}});
  if(url.startsWith('/v2/tenant/settings/')||url==='/v2/tenant/providers'){
@@ -107,7 +107,7 @@ test("admin navigation, direct route, read-only tenant context and private provi
  const content=await evaluate(`document.querySelector('main').textContent`);
  assert.match(content,/IS\/Nexus remains authoritative/);assert.match(content,/example-provider/);
  assert.doesNotMatch(content,/never-render-this|personal-drive@example.test|Disconnect Google Drive|Connect Google Drive|nexus_tenant_id/);
- assert.match(content,/configure-tenant-provider.py/);
+ assert.match(content,/AI Providers/);
  await call('Page.reload');
  await wait(`document.querySelector('#tenant-information-title')`);
  assert.equal(await evaluate('location.pathname'),'/settings/tenant');

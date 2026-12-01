@@ -20,20 +20,27 @@ window.policy={restricted:true,default_model:'canvas-b',default_override:'canvas
 {id:'canvas-a',display_name:'Canvas A',known:true,supported:true,enabled:true,available:true,usable:true,lifecycle:{deprecated:false,sunset_at:null,replacement_model:null}},
 {id:'canvas-b',display_name:'Canvas B',known:true,supported:true,enabled:true,available:true,usable:true,lifecycle:{deprecated:true,sunset_at:null,replacement_model:'canvas-a'}},
 {id:'canvas-c',display_name:'Canvas C',known:true,supported:true,enabled:false,available:false,usable:false,lifecycle:{deprecated:false,sunset_at:null,replacement_model:null}}]};
-window.modelWrites=[];
+window.modelWrites=[];window.configured=!missing;window.enabled=!missing;
 window.fetch=async(url,options={})=>{
  const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
- const document=()=>({providers:[{id:'studio-graphics',display_name:'Studio Graphics',enabled:true,has_credentials:!missing,media:[window.policy]}]});
+ const document=()=>({providers:[{id:'studio-graphics',display_name:'Studio Graphics',enabled:window.enabled,
+    configured:window.configured,has_credentials:window.configured,credentials_supplied:window.configured,
+    locally_validated:window.configured,credential_fields:[{name:'api_key',label:'Studio API key',required:true,choices:[]}],
+    setting_fields:[],settings:{},media:[window.policy]}]});
  if(url==='/v2/auth/me')return reply({user_id:'user',email:'user@example.test'});
  if(url==='/v2/tenant')return reply({tenant_id:'tenant',name:'Studio',slug:'studio',membership:{role:member?'member':'admin'}});
  if(url.startsWith('/v2/tenant/')&&member)return reply({detail:'Tenant admin access required'},403);
- if(url==='/v2/tenant/model-governance')return reply(document());
- if(url==='/v2/tenant/model-governance/studio-graphics'){
-  const body=JSON.parse(options.body);window.modelWrites.push(body);
-  window.policy.restricted=body.enabled_models!==null;window.policy.default_override=body.default_model;
-  for(const model of window.policy.models){model.enabled=body.enabled_models===null||body.enabled_models.includes(model.id);model.available=model.usable=model.enabled;}
-  window.policy.default_model=body.default_model||window.policy.models.find(model=>model.enabled)?.id||null;
-  return reply(document());
+ if(url==='/v2/tenant/providers/catalog')return reply(document());
+ if(url==='/v2/tenant/providers/studio-graphics'&&options.method==='PUT'){
+  const payload=JSON.parse(options.body);const body=payload.model_policies.image;
+  window.modelWrites.push({policy:body,enabled:payload.enabled,supplied:!!payload.credentials.api_key});
+  window.configured=window.configured||!!payload.credentials.api_key;window.enabled=payload.enabled??window.enabled;
+  if(body){
+    window.policy.restricted=body.enabled_models!==null;window.policy.default_override=body.default_model;
+    for(const model of window.policy.models){model.enabled=body.enabled_models===null||body.enabled_models.includes(model.id);model.available=model.usable=model.enabled;}
+    window.policy.default_model=body.default_model||window.policy.models.find(model=>model.enabled)?.id||null;
+  }
+  return reply({provider:'studio-graphics',enabled:window.enabled,has_credentials:window.configured});
  }
  if(url==='/v2/tenant/settings/storage')return reply({google_drive_enabled:false});
  if(url==='/v2/tenant/providers')return reply([]);
@@ -87,31 +94,40 @@ async function withLab(t, run) {
 
 
 const options={skip:!browser||typeof WebSocket!=="function",timeout:45000};
-const form=`form[aria-label="Studio Graphics image models"]`;
+const form=`form[aria-label="Studio Graphics settings"]`;
+const models=`${form} fieldset fieldset`;
 
-test('dynamic catalog governs enabled models and default with explicit saves',options,async t=>withLab(t,async({evaluate,wait,click,change})=>{
+test('dynamic catalog edits models and defaults with one provider save',options,async t=>withLab(t,async({evaluate,wait,click,change})=>{
  await wait(`Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='Tenant Settings')`);await click('Tenant Settings');
- await wait(`document.querySelector('${form} select')`);
- assert.match(await evaluate(`document.querySelector('${form}').textContent`),/Canvas A.*Canvas B.*Canvas C/s);
- assert.match(await evaluate(`document.querySelector('${form}').textContent`),/Deprecated/);
- await evaluate(`document.querySelectorAll('${form} input[type=checkbox]')[2].click()`);
- await click('Save model settings');
- await wait(`document.querySelector('${form} [role=alert]')?.textContent.includes('default must be')`);
- assert.equal(await evaluate('window.modelWrites.length'),0);
- await change(`${form} select`,'canvas-a');await click('Save model settings');
- await wait(`document.querySelector('${form} [role=status]')?.textContent==='Model settings saved.'`);
+ await wait(`document.querySelector('${models} select')`);
+ assert.match(await evaluate(`document.querySelector('${models}').textContent`),/Canvas A.*Canvas B.*Canvas C/s);
+ assert.match(await evaluate(`document.querySelector('${models}').textContent`),/Deprecated/);
+ await evaluate(`document.querySelectorAll('${models} input[type=checkbox]')[2].click()`);
+ assert.equal(await evaluate(`document.querySelector('${models} select').value`),'');
+ await change(`${models} select`,'canvas-a');await click('Save provider settings');
+ await wait(`document.querySelector('${form} [role=status]')?.textContent==='Provider settings saved.'`);
  assert.equal(await evaluate('window.policy.default_model'),'canvas-a');
- assert.deepEqual(await evaluate('window.modelWrites[0].enabled_models'),['canvas-a']);
- assert.equal(await evaluate(`document.querySelector('${form} select').value`),'canvas-a');
- await evaluate(`document.querySelector('${form} input[type=checkbox]').click()`);await click('Save model settings');
- await wait('window.modelWrites.length===2');assert.equal(await evaluate('window.modelWrites[1].enabled_models'),null);
+ assert.deepEqual(await evaluate('window.modelWrites[0].policy.enabled_models'),['canvas-a']);
+ assert.equal(await evaluate('window.modelWrites[0].supplied'),false);
+ await evaluate(`document.querySelector('${models} input[type=checkbox]').click()`);await click('Save provider settings');
+ await wait('window.modelWrites.length===2');assert.equal(await evaluate('window.modelWrites[1].policy.enabled_models'),null);
 }));
 
-test('provider without credentials shows setup guidance and disables editing',options,async t=>withLab(t,async({evaluate,wait,call})=>{
+test('unconfigured provider accepts credentials and clears them after save',options,async t=>withLab(t,async({evaluate,wait,click,change,call})=>{
  const origin=await evaluate('location.origin');await call('Page.navigate',{url:origin+'/settings/tenant?missing=1'});
- await wait(`document.querySelector('${form} fieldset')`);
- assert.equal(await evaluate(`document.querySelector('${form} fieldset').disabled`),true);
- assert.match(await evaluate(`document.querySelector('${form}').textContent`),/credentials are not configured/);
+ const credential=`${form} input[type=password]`;
+ await wait(`document.querySelector('${credential}')`);
+ assert.match(await evaluate(`document.querySelector('${form}').textContent`),/Unconfigured.*Required credentials missing/s);
+ await evaluate(`document.querySelector('${form} input[type=checkbox]').click()`);
+ await change(credential,'local-browser-fixture-key');
+ await click('Save provider settings');
+ await wait(`document.querySelector('${form}').textContent.includes('Required credentials supplied')`);
+ assert.equal(await evaluate(`document.querySelector('${credential}').value`),'');
+ assert.equal(await evaluate('window.modelWrites[0].supplied'),true);
+ await evaluate(`document.querySelector('${form} input[type=checkbox]').click()`);
+ await click('Save provider settings');
+ await wait(`document.querySelector('${form}').textContent.includes('Disabled')`);
+ assert.equal(await evaluate('window.modelWrites[1].supplied'),false);
 }));
 
 test('member direct route never renders model governance controls',options,async t=>withLab(t,async({evaluate,wait,call})=>{

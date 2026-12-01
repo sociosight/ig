@@ -24,7 +24,11 @@ The adapter accepts HTTPS result locations under Kling’s CDN domain, rejects n
 
 ## Configuration and optional smoke test
 
-Register `kling` for a development or Preview tenant using the existing provider configuration tool and enter the developer `api_key` at its secret prompt. The adapter defaults to the documented Singapore origin. The usual `enabled_models.video` and `default_models.video` policies apply. There is no new environment variable or database migration.
+Set up Kling for a development or Preview tenant in
+[Tenant Settings → AI Providers](tenant-settings.md#configure-a-provider).
+Enter the developer API key and choose the video model policy. The adapter
+defaults to the documented Singapore origin. The operational CLI uses the
+same configuration service.
 
 ```sh
 python scripts/configure-tenant-provider.py --tenant-slug YOUR_DEV_TENANT --provider kling

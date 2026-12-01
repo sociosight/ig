@@ -73,3 +73,46 @@ export function saveModelGovernance(provider: string, media: string, models: str
         body: JSON.stringify({ media_type: media, enabled_models: models, default_model: defaultModel }),
     });
 }
+
+export interface ProviderField {
+    name: string;
+    label: string;
+    required: boolean;
+    choices: string[];
+    input_type: "text" | "url";
+    example: string | null;
+}
+
+export interface AdminProvider extends GovernedProvider {
+    configured: boolean;
+    credentials_supplied: boolean;
+    locally_validated: boolean;
+    credential_fields: ProviderField[];
+    setting_fields: ProviderField[];
+    settings: Record<string, string | null>;
+}
+
+export interface ProviderCatalog { providers: AdminProvider[] }
+
+export interface ModelPolicyUpdate { enabled_models: string[] | null; default_model: string | null }
+
+export interface ProviderUpdate {
+    enabled?: boolean;
+    credentials: Record<string, string>;
+    config: Record<string, string | null>;
+    model_policies: Record<string, ModelPolicyUpdate>;
+}
+
+export async function getProviderCatalog(signal?: AbortSignal) {
+    const catalog = await requestJSON<ProviderCatalog>("/v2/tenant/providers/catalog", { signal, cache: "no-store" });
+    if (!Array.isArray(catalog?.providers)) throw new Error("IG returned an unreadable provider catalog.");
+    return catalog;
+}
+
+export function saveProvider(provider: string, update: ProviderUpdate) {
+    return requestJSON<{ provider: string; enabled: boolean; has_credentials: boolean }>(
+        `/v2/tenant/providers/${encodeURIComponent(provider)}`, {
+            method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(update),
+        },
+    );
+}

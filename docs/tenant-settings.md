@@ -1,4 +1,4 @@
-# Tenant Settings — IG#0007A
+# Tenant Settings
 
 Settings → **Tenant Settings** (`/settings/tenant`) consolidates IG-specific tenant
 configuration. It is available only to an authenticated tenant admin. Direct links
@@ -34,13 +34,29 @@ checks continue to authorize IG application settings; no new authority is added.
   Both retention policies remove physical generated content and previews while
   retaining Artifact history/lineage. Uploaded/reference-upload provenance remains
   excluded. Generated content later referenced can expire after active jobs finish.
-- **Providers / Generation settings:** dynamic, credential-free registered model
-  catalog for each configured provider. Admins can restrict enabled models and
-  choose a default per supported media type; choosing Auto removes an explicit
-  override. Models are supplied by the backend, including lifecycle warnings.
-  Missing credentials are shown as unavailable and model controls are disabled.
-  Credential provisioning and provider enablement remain with existing operator
-  tooling/APIs. See [model governance](openai-model-catalog.md).
+- **AI Providers** lists every registered provider, including providers that have
+  no configuration for this tenant. Each form shows the saved availability,
+  credential and local validation status alongside the supported media and models.
+
+## Configure a provider
+
+1. Sign in on the tenant's hostname with a tenant administrator account.
+2. Open **Tenant Settings → AI Providers** and choose a provider.
+3. Enter the required credential fields and any provider settings shown on the
+   form. Leave credential fields blank on subsequent edits to keep the saved values.
+4. Enable the provider and choose an automatic or explicit default for each media
+   type. Restrict enabled models when the tenant needs an explicit allowlist.
+5. Select **Save provider settings**. Capability discovery uses the saved policy
+   for new requests. Existing jobs keep their accepted model selection.
+
+Providers can be disabled while keeping their encrypted credentials and model
+policy available for re-enablement. The catalog distinguishes an existing row,
+provider enablement, structurally valid required credentials and local validation.
+Saving performs local validation without calling the provider. Verify upstream
+entitlement separately through your provider account.
+
+See [provider configuration](providers/configuration.md) for the API, operational
+CLI and provider-specific endpoint restrictions.
 
 ## Personal settings remain separate
 
@@ -62,7 +78,7 @@ rejects empty/non-integral/out-of-range durations; server validation messages ar
 shown without displaying raw response bodies. No optimistic update claims a save
 before the server accepts it.
 
-Existing storage/retention APIs are reused; model governance adds narrow admin endpoints:
+Tenant Settings uses these tenant-scoped APIs.
 
 | Purpose | Endpoint |
 | --- | --- |
@@ -70,10 +86,11 @@ Existing storage/retention APIs are reused; model governance adds narrow admin e
 | Drive capability | GET/PATCH `/v2/tenant/settings/storage` |
 | IG-managed retention | GET/PATCH `/v2/tenant/settings/retention` |
 | External/Drive retention | GET/PATCH `/v2/tenant/settings/external-retention` |
+| AI Providers | GET `/v2/tenant/providers/catalog` and PUT `/v2/tenant/providers/{provider}` |
 | Model governance | GET `/v2/tenant/model-governance`; PATCH `/v2/tenant/model-governance/{provider}` |
 | Personal storage | Existing `/v2/user/storage` routes, on My Settings only |
 
-IG#0007B adds the model-governance endpoints above, with no configuration variables or migrations.
+Provider administration uses the existing tenant provider table and encryption key.
 Existing APIs do not provide revisions, ETags or conflict detection: the last
 successful save within a section wins. Reload to see other administrators' changes.
 Saving one section does not rewrite the other sections. Resetting nullable
@@ -87,7 +104,7 @@ server-authoritative responses, provider-field allowlisting and forbidden-respon
 handling. Browser coverage exercises admin/member direct access, read-only context,
 Drive enable/disable, both retention forms, pending/error states, personal settings
 separation and back navigation. Backend contract tests exercise the unchanged
-admin APIs with browser admins/members and service/editor delegated admin actors.
+admin APIs with browser admins/members and service/editor delegated admin actors. Provider tests also cover credential preservation, rotation, safe errors and discovery.
 
 ```sh
 node --experimental-websocket frontend/tests/tenant-settings.test.mjs
@@ -95,7 +112,7 @@ node --experimental-websocket frontend/tests/tenant-settings-browser.test.mjs
 node --test --experimental-websocket frontend/tests/*.test.mjs
 npm --prefix frontend run build
 npm --prefix frontend run lint
-.venv/bin/python -B -m unittest tests.test_tenant_settings_access \
+.venv/bin/python -B -m unittest tests.test_provider_administration tests.test_tenant_settings_access \
   tests.test_editor.EditorTests.test_editor_sessions_cannot_administer_tenant_settings_even_for_admin_actor -v
 git diff --check
 ```
@@ -103,6 +120,9 @@ git diff --check
 See [the completion report](ig0007a-report.md) for actual results and environment
 limitations. See also [IG#0007B completion report](ig0007b-report.md) for the model-governance implementation and validation.
 
-Release: feature branch → explicitly authorized push → Vercel Preview → validate
-admin/member routes, mobile layout, section saves and authorization → review →
-merge to main when authorized. **No production database migration is needed.**
+After authorization, publish the feature branch to Vercel Preview. Validate one
+unconfigured provider with isolated tenant data, then verify credential rotation,
+disable/re-enable, model discovery, tenant boundaries and the package import
+gates. IG#0007C requires no schema migration. Verify the target schema is already
+at the expected pre-existing revision before the authorized merge to main and
+production deployment.

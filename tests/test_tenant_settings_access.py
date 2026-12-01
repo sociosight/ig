@@ -63,3 +63,6 @@ class DelegatedSettingsAccessTests(contracts.MediaJobTestCase):
                 self.assertEqual(response.status_code, 403)
                 self.assertEqual(response.json()["detail"]["code"], "SERVICE_ROUTE_FORBIDDEN")
         self.assertEqual(self.client.get("/v2/tenant/providers", headers=self.headers()).status_code, 403)
+        self.assertEqual(self.client.get("/v2/tenant/providers/catalog", headers=self.headers()).status_code, 403)
+        self.assertEqual(self.client.put("/v2/tenant/providers/openai", headers=self.headers(),
+            json={"enabled": False}).status_code, 403)

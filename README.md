@@ -33,7 +33,7 @@ from capability metadata, falling back to the normal route when needed. See
 
 It provides a provider-neutral API for submitting media-generation requests, executing them asynchronously, resolving reference media, storing generated and uploaded artifacts, and managing tenant-specific provider configuration.
 
-V4.2 implements **image generation and asynchronous video generation** through the same provider-neutral control plane. Video uses Jobs, Executions, leased continuations, and Artifacts without an image-request projection. See [video resiliency and automatic recovery](docs/video-resiliency.md) and the [generic video API](docs/video-generation.md) for the initial feature set and configuration links. Audio remains unavailable.
+V4.2 implements **image generation and asynchronous video generation** through the same provider-neutral control plane. Video uses Jobs, Executions, leased continuations, and Artifacts without an image-request projection. See [video resiliency and automatic recovery](docs/video-resiliency.md) and the [generic video API](docs/video-generation.md) for the initial feature set and configuration links. OpenAI speech generation produces audio artifacts through the same media API. [Speech generation](docs/voice-generation.md)
 
 ---
 
@@ -392,7 +392,11 @@ Future providers can implement the same adapter interface.
 
 Model-provider credentials are **not global application environment variables**.
 
-Each tenant has its own provider configuration.
+Each tenant has its own provider configuration. Use
+[Tenant Settings → AI Providers](docs/tenant-settings.md#configure-a-provider)
+for interactive administration. The
+[provider configuration CLI](docs/providers/configuration.md#operational-cli)
+supports bootstrap and operational work.
 
 Conceptually:
 
@@ -527,8 +531,8 @@ Provider credentials are never returned through these APIs.
 
 ---
 
-For Docker development, provider administration must run inside the API container.
-Keep the interactive TTY for hidden credential prompts:
+For CLI administration in Docker development, run the command inside the API
+container. Keep the interactive TTY for the hidden credential prompt.
 
 ```sh
 docker compose -f compose.yaml -f compose.dev.yaml exec ig \
@@ -1280,7 +1284,9 @@ resolution.
 
 ## Configure the initial provider
 
-Once the tenant administrator can authenticate, configure OpenAI:
+Once the tenant administrator can authenticate, configure OpenAI through
+[Tenant Settings → AI Providers](docs/tenant-settings.md#configure-a-provider).
+For automation, the admin API and operational CLI use the same service.
 
 ### Through the admin API
 

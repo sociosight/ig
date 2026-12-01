@@ -4,14 +4,15 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { sourceURL } from "./import-source.mjs";
 const { getModelGovernance, saveModelGovernance } = await import(sourceURL("api/tenantSettings.ts"));
-const { ProviderModelForm } = await import(sourceURL("components/ProviderModelSettings.tsx"));
+const { ProviderForm } = await import(sourceURL("components/ProviderSettings.tsx"));
 const { eligibleModels, resolveLabForm, buildMediaRequest, INITIAL_FORM } = await import(sourceURL("lib/generation.ts"));
 const model=(id, extra={})=>({id,display_name:`Display ${id}`,known:true,supported:true,enabled:true,available:true,usable:true,
     lifecycle:{deprecated:false,sunset_at:null,replacement_model:null},technical:null,
     supported_interface_levels:['easy','medium','hard'],selectable_in:['hard'],use_cases:[],capabilities:{
         text_to_media:true,aspect_ratios:['1:1'],resolutions:[],count:{min:1,max:1},duration_seconds:null,audio:false,
         reference_roles:[],max_references:0,reference_strengths:[],layout_types:['single'],quality_profiles:['standard'],styles:['auto']},...extra});
-const provider={id:'studio-graphics',display_name:'Studio graphics',enabled:true,has_credentials:true};
+const provider={id:'studio-graphics',display_name:'Studio graphics',enabled:true,has_credentials:true,
+    configured:true,credentials_supplied:true,locally_validated:true,settings:{},setting_fields:[],credential_fields:[]};
 const media={media_type:'image',restricted:true,default_model:'canvas-b',default_override:'canvas-b',configuration_error:null,
     models:[model('canvas-a',{enabled:false,available:false,usable:false}),model('canvas-b')]};
 const response=value=>new Response(JSON.stringify(value),{headers:{'Content-Type':'application/json'}});
@@ -31,17 +32,24 @@ test('generation choices filter disabled/unusable models and preserve discovered
 });
 
 test('tenant form renders catalog labels, checkbox state and dynamic defaults without provider constants',()=>{
-    const html=renderToStaticMarkup(React.createElement(ProviderModelForm,{provider,media,onSaved:()=>{}}));
+    const html=renderToStaticMarkup(React.createElement(ProviderForm,{provider:{...provider,media:[media]},onSaved:()=>{}}));
     assert.match(html,/Display canvas-a/);assert.match(html,/Display canvas-b/);
     assert.match(html,/<option value="canvas-a" disabled="">/);
     assert.match(html,/<option value="canvas-b" selected="">/);
     assert.doesNotMatch(html,/gpt-image|OpenAI|api_key|refresh_token/);
 });
 
-test('missing credentials disable model edits and deprecation metadata is shown',()=>{
+test('unconfigured providers have credential controls, model choices and lifecycle metadata',()=>{
     const value={...media,models:[model('canvas-b',{lifecycle:{deprecated:true,sunset_at:'2099-01-01',replacement_model:'canvas-c'}})]};
-    const html=renderToStaticMarkup(React.createElement(ProviderModelForm,{provider:{...provider,has_credentials:false},media:value,onSaved:()=>{}}));
-    assert.match(html,/credentials are not configured/);assert.match(html,/<fieldset disabled=""/);assert.match(html,/Deprecated.*2099-01-01/);
+    const html=renderToStaticMarkup(React.createElement(ProviderForm,{provider:{
+        ...provider,enabled:false,configured:false,has_credentials:false,credentials_supplied:false,
+        credential_fields:[{name:'token',label:'Studio token',required:true,choices:[]}],
+        media:[value],
+    },onSaved:()=>{}}));
+    assert.match(html,/Required credentials missing/);
+    assert.match(html,/type="password"[^>]+name="credential-token"/);
+    assert.match(html,/Save provider settings/);
+    assert.match(html,/Deprecated.*2099-01-01/);
 });
 
 test('admin policy read and save use narrow existing provider identity and authoritative document',async t=>{

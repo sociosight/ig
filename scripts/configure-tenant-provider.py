@@ -204,7 +204,9 @@ def main() -> None:
     )
     # Refuse unsafe targets before importing the engine, connecting, or prompting.
     from app.db.database import SessionLocal
+    from app.media.model_governance import model_policy, provider_adapters
     from app.tenancy.provider_configs import provider_config_to_dict, set_provider_config
+    from app.tenancy.provider_contracts import CREDENTIAL_FIELDS, SETTING_FIELDS
 
     provider = (
         args.provider
@@ -224,9 +226,9 @@ def main() -> None:
     print(
         "Example:"
     )
-    print(
-        '{"api_key":"..."}'
-    )
+    if provider not in CREDENTIAL_FIELDS:
+        raise ModelGovernanceError("Unsupported provider")
+    print(json.dumps({field.name: "..." for field in CREDENTIAL_FIELDS[provider]}))
     print(
         "Leave blank to preserve existing credentials."
     )
@@ -250,13 +252,19 @@ def main() -> None:
     print(
         "Example:"
     )
-    from app.media.model_governance import provider_adapters
     catalogs = provider_adapters(provider)
-    example = {"default_models": {media: next((model.id for model in adapter.CAPABILITIES.models if not model.lifecycle.deprecated), adapter.CAPABILITIES.models[0].id) for media, adapter in catalogs.items()},
-               "enabled_models": {media: [model.id for model in adapter.CAPABILITIES.models] for media, adapter in catalogs.items()}}
-    print(json.dumps(example if catalogs else {}))
+    policies = {media: model_policy(adapter, {}, media) for media, adapter in catalogs.items()}
+    example = {
+        "default_models": {media: policy.default for media, policy in policies.items() if policy.default},
+        "enabled_models": {media: list(policy.enabled) for media, policy in policies.items()},
+    }
+    example.update({
+        field.name: field.choices[0] if field.choices else field.example
+        for field in SETTING_FIELDS.get(provider, ())
+    })
+    print(json.dumps(example))
     print(
-        "Leave blank to preserve existing configuration."
+        "Omitted settings preserve existing configuration."
     )
 
     config = read_json_object(
@@ -286,6 +294,7 @@ def main() -> None:
                 ),
                 credentials=credentials,
                 config=config,
+                administrative=True,
             )
         )
 
@@ -316,7 +325,6 @@ def main() -> None:
             f"Has credentials: "
             f"{result['has_credentials']}"
         )
-        from app.media.model_governance import model_policy
         for media, adapter in catalogs.items():
             policy = model_policy(adapter, result["config"], media)
             print(f"{media} default: {policy.default or 'none'}")

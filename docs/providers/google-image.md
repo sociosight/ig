@@ -8,7 +8,8 @@ ranking, cost estimation and post-failure fallback are not implemented.
 
 ## Tenant configuration
 
-Use the existing generic tool:
+Configure Google through [Tenant Settings → AI Providers](../tenant-settings.md#configure-a-provider).
+The operational CLI uses the same configuration service.
 
 ```bash
 python scripts/configure-tenant-provider.py --tenant-slug <tenant-slug> --provider google

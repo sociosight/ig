@@ -1,8 +1,12 @@
 venv/
+.venv/
 __pycache__/
 *.pyc
 .env
+.env.*
 .git/
 output/
 *.log
 dist/
+**/build/
+**/*.egg-info/

@@ -773,9 +773,13 @@ textarea {
 .settings-duration { display: grid; gap: .4rem; }
 .settings-duration input { width: 7rem; max-width: 100%; padding: .6rem; font: inherit; border: 1px solid #d4d4d8; border-radius: 6px; }
 .settings-card .settings-error { color: #b91c1c; }
-.settings-providers { list-style: none; padding: 0; display: grid; gap: 1rem; }
-.settings-providers > li { display: grid; gap: .4rem; padding-block: .7rem; border-bottom: 1px solid #e4e4e7; overflow-wrap: anywhere; }
-.settings-providers span { color: #52525b; font-size: .9rem; }
+.provider-settings-form + .provider-settings-form { border-top: 1px solid #e4e4e7; margin-top: 1rem; padding-top: 1rem; }
+.provider-settings-form fieldset fieldset { gap: .5rem; margin: 0; }
+.provider-setting-field { display: grid; gap: .4rem; min-width: 0; max-width: 100%; }
+.provider-settings-form input[type="password"],
+.provider-settings-form input[type="url"],
+.provider-settings-form input[type="text"],
+.provider-settings-form select { max-width: 100%; padding: .5rem; font: inherit; }
 @media (max-width: 640px) {
     .settings-card { padding: 1rem; }
     .settings-nav { width: 100%; }

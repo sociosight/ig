@@ -103,3 +103,16 @@ def validate_provider_model_config(provider, config):
             raise ModelGovernanceError("Model governance media type is not supported by this provider")
     for media, adapter in adapters.items():
         model_policy(adapter, config, media)
+
+
+def apply_model_policy(config, media, enabled_models, default_model):
+    """Apply one media policy, including clearing a legacy image override."""
+    for key, value in (("enabled_models", enabled_models), ("default_models", default_model)):
+        mapping = dict(_mapping(config, key))
+        if value is None:
+            mapping.pop(media, None)
+        else:
+            mapping[media] = value
+        config[key] = mapping
+    if media == "image":
+        config.pop("default_model", None)

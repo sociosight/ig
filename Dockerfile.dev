@@ -1,16 +1,19 @@
 # syntax=docker/dockerfile:1
+FROM ghcr.io/astral-sh/uv:0.13.6 AS uv
 FROM python:3.13-slim
 
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1
+COPY --from=uv /uv /usr/local/bin/uv
+ENV PYTHONDONTWRITEBYTECODE=1 UV_PROJECT_ENVIRONMENT=/opt/ig-venv PATH=/opt/ig-venv/bin:$PATH
 
-COPY pyproject.toml ./
-# BuildKit makes source available at its runtime mount paths during PEP 660
-# installation. These temporary mounts do not publish source into image layers.
-RUN --mount=type=bind,source=app,target=/app/app,ro \
+COPY pyproject.toml uv.lock ./
+# Install locked dependencies, then expose reusable code at the Compose mount
+# paths through editable installs. BuildKit discards writes to source mounts.
+RUN --mount=type=bind,source=app,target=/app/app,rw \
     --mount=type=bind,source=packages,target=/app/packages,rw \
-    pip install --no-cache-dir \
-        -e ./packages/ig-core -e ./packages/ig-queue -e ./packages/ig-storage -e .
+    uv sync --locked \
+    && uv pip install --python /opt/ig-venv/bin/python --no-deps --reinstall \
+        -e ./packages/ig-core -e ./packages/ig-queue -e ./packages/ig-storage
 
 RUN mkdir -p /app/output
 EXPOSE 8000

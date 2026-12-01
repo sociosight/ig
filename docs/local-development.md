@@ -17,7 +17,7 @@ infrastructure:
 Prerequisites are Docker Engine, Docker Compose 2.24.4+ (for `!override`/`!reset`),
 host PostgreSQL, host Redis, and the persistent external Docker network
 `platform-dev`. On this VM Docker 29.9.3 and Compose v5.7.0 are installed.
-The development backend uses BuildKit to install `pyproject.toml` dependencies
+The development backend uses BuildKit to install dependencies from `uv.lock`
 and register editable installs at the paths mounted by Compose. BuildKit’s
 temporary source mounts keep the Python sources out of the development image
 layers. Release Docker builds continue to install regular packages.
@@ -207,6 +207,46 @@ docker compose -f compose.yaml -f compose.dev.yaml build ig-web
 docker compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps ig-web npm ci
 docker compose -f compose.yaml -f compose.dev.yaml up -d ig-web
 ```
+
+## Sync extracted Python packages
+
+For host-side checks from the repository root, use Python 3.13 and synchronize
+the backend and all three local runtime packages from the lockfile.
+
+```sh
+uv lock --check
+uv sync --locked
+```
+
+After a branch switch or source changes to a reusable package, refresh the
+non-editable runtime wheels explicitly, even when the dependency graph is
+unchanged. If dependency metadata changes, regenerate and review `uv.lock` and
+export the pip-compatible fallback before running the locked sync.
+
+```sh
+uv lock
+uv export --locked --no-hashes --no-emit-project --no-annotate --output-file requirements.txt
+```
+
+```sh
+uv sync --locked --reinstall-package ig-core \
+  --reinstall-package ig-queue --reinstall-package ig-storage
+uv run --locked python -I -c 'import ig_core.media.speech as speech; print(speech.__file__)'
+```
+
+Compose uses editable mounts for backend and package sources. Rebuild both API
+and worker after a package version, dependency, lockfile or build change.
+
+```sh
+docker compose -f compose.yaml -f compose.dev.yaml up --build -d ig ig-worker
+docker compose -f compose.yaml -f compose.dev.yaml exec ig \
+  python -I -c 'import ig_core.media.speech as speech; print(speech.__file__)'
+```
+
+The backend installs `ig-core`, `ig-queue` and `ig-storage` from `packages/`.
+The separately distributed `ig-integration-client` lives in
+`integrations/python` and imports as `ig_client`. Install it independently in
+the consumer environment. The backend does not require it.
 
 ## Release wheel gate
 

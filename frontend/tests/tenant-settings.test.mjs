@@ -101,3 +101,31 @@ test("editor context never converts scoped API denial into tenant admin access",
     });
     await assert.rejects(api.getDriveCapability(), error => error.status === 403);
 });
+
+test("provider administration uses the registered catalog and omits untouched credentials", async t => {
+    const catalog = { providers: [{
+        id: "fixture", display_name: "Fixture", configured: false, enabled: false,
+        has_credentials: false, credentials_supplied: false, locally_validated: false,
+        credential_fields: [{ name: "token", label: "Token", required: true }],
+        setting_fields: [], settings: {}, media: [],
+    }] };
+    fakeFetch(t, (url, options) => {
+        if (url === "/v2/tenant/providers/catalog") {
+            assert.equal(options.cache, "no-store");
+            return json(catalog);
+        }
+        assert.equal(url, "/v2/tenant/providers/fixture");
+        assert.equal(options.method, "PUT");
+        assert.deepEqual(JSON.parse(options.body), {
+            enabled: false, credentials: {}, config: {},
+            model_policies: { image: { enabled_models: ["fixture-model"], default_model: "fixture-model" } },
+        });
+        return json({ provider: "fixture", enabled: false, has_credentials: true });
+    });
+    assert.deepEqual(await api.getProviderCatalog(), catalog);
+    const saved = await api.saveProvider("fixture", {
+        enabled: false, credentials: {}, config: {},
+        model_policies: { image: { enabled_models: ["fixture-model"], default_model: "fixture-model" } },
+    });
+    assert.equal(saved.has_credentials, true);
+});
