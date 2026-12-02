@@ -12,12 +12,14 @@ from app.db.models import TenantMembership, User
 from app.tenancy.context import TenantContext
 from app.tenancy.dependencies import (
     get_admin_tenant_context,
+    require_legacy_tenant_governance,
 )
 
 
 router = APIRouter(
     prefix="/tenant/members",
     tags=["tenant-members"],
+    dependencies=[Depends(require_legacy_tenant_governance)],
 )
 
 

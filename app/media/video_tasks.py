@@ -1,5 +1,6 @@
 """Generic video orchestration; provider protocol details stay in adapters."""
 from ig_core.artifacts.types import ArtifactPayload
+from app.tenancy.nexus_access import check_work_authorization
 from app.db.database import SessionLocal
 from app.jobs.cancellation import check_cancellation
 from ig_core.execution.result import Completed, Pending, ProviderOperation, TerminalOperationError
@@ -32,7 +33,10 @@ def execute_video_generation(input_data: dict, *, tenant_id: str, user_id: str |
     # No database transaction spans provider submission.
     check_cancellation()
     from app.jobs.video_lifecycle import begin_submission, checkpoint_submission
+    admission = check_work_authorization()
     begin_submission(SessionLocal)
+    if admission is not None:
+        admission.require_current()
     result = adapter.submit(ResolvedVideoRequest(
         description=request.intent.description, provider=selection["provider"], model=selection["model"],
         duration_seconds=request.output.duration_seconds, aspect_ratio=request.output.aspect_ratio,
@@ -58,6 +62,7 @@ def resume_video_generation(operation: ProviderOperation, *, tenant_id: str, use
                                      code="VIDEO_PROVIDER_CONFIGURATION_UNAVAILABLE") from None
     try:
         check_cancellation()
+        check_work_authorization()
         result = adapter.poll(operation.operation_id, operation.metadata.get("provider_metadata", {}))
     except VideoProviderRejected as exc:
         raise TerminalOperationError(str(exc), code=exc.code) from None

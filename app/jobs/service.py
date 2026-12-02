@@ -20,7 +20,7 @@ def create_job(
     input_data: dict,
     tenant_id: str,
     user_id: str | None = None,
-    *, defer_dispatch: bool = False,
+    *, defer_dispatch: bool = False, work_origin=None,
 ) -> Job:
     # Serialize input admission with retention fencing, including legacy image jobs.
     from app.db.models import Tenant, Artifact
@@ -40,6 +40,8 @@ def create_job(
         capability=capability,
         status="queued",
         input_json=input_data,
+        origin_session_id=work_origin.session_id if work_origin else None,
+        origin_nexus_tenant_id=work_origin.canonical_tenant_id if work_origin else None,
     )
 
     db.add(job)

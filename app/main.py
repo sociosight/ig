@@ -52,8 +52,10 @@ app = FastAPI(
     version="0.1.0",
 )
 
+from app.api.auth_nexus import router as auth_nexus_router
 from app.api.editor import router as editor_router
 app.include_router(editor_router)
+app.include_router(auth_nexus_router)
 
 @app.middleware("http")
 async def framing_policy(request, call_next):
@@ -62,7 +64,7 @@ async def framing_policy(request, call_next):
         response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
         response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
-    if request.url.path.startswith(("/v2/editor/", "/v2/user/storage", "/v2/tenant/settings/storage")) or request.headers.get("x-ig-editor-token"):
+    if request.url.path.startswith(("/v2/editor/", "/v2/auth/nexus/", "/v2/user/storage", "/v2/tenant/settings/storage")) or request.headers.get("x-ig-editor-token"):
         response.headers["Cache-Control"] = "no-store"
     return response
 

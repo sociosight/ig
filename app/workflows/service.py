@@ -16,6 +16,8 @@ from app.jobs.provider import get_job_queue
 from app.jobs.service import cancellation_values
 from app.media.selection import ModelSelectionError
 from app.media.service import submit_media_generation
+from app.tenancy.nexus import NexusDenied
+from app.tenancy.nexus_access import authorize_work, work_origin as stored_origin
 from app.tenancy.provider_configs import ProviderNotConfiguredError
 from ig_core.media.schemas import MediaGenerationRequest
 from ig_core.media.selection import ModelCandidate, ModelSelectionPolicy
@@ -57,7 +59,7 @@ def owned_artifact(db, workflow, artifact_id, media_type):
     return artifact
 
 
-def create_workflow(db, tenant_id, user_id, request, key):
+def create_workflow(db, tenant_id, user_id, request, key, *, work_origin=None):
     digest = sha256(request.model_dump_json().encode()).hexdigest()
     lookup = select(MediaWorkflow).where(
         MediaWorkflow.tenant_id == tenant_id, MediaWorkflow.user_id == user_id,
@@ -66,6 +68,8 @@ def create_workflow(db, tenant_id, user_id, request, key):
     if existing is None:
         plan = build_workflow(db, tenant_id, request)
         row = MediaWorkflow(workflow_id=str(uuid4()), tenant_id=tenant_id, user_id=user_id,
+                            origin_session_id=work_origin.session_id if work_origin else None,
+                            origin_nexus_tenant_id=work_origin.canonical_tenant_id if work_origin else None,
                             submission_key=key, submission_hash=digest, status="queued", next_check_at=utc_now(),
                             definition={"plan": plan.model_dump(mode="json"), "preset": request.preset,
                                         "correlation_id": request.correlation_id},
@@ -107,7 +111,7 @@ def submit_step(db, row, step, references, *, accepted_candidate=None):
            if step.operation == "text_to_speech" else {}),
     })
     return submit_media_generation(request, db=db, tenant_id=row.tenant_id,
-                                   user_id=row.user_id, defer_dispatch=True,
+                                   user_id=row.user_id, defer_dispatch=True, work_origin=stored_origin(row),
                                    accepted_candidate=accepted_candidate).job_id
 
 
@@ -206,6 +210,17 @@ def advance_workflow(workflow_id):
             return
         was_canceling = row.status == "cancel_requested"
         states = deepcopy(row.steps)
+        admission = None
+        if not was_canceling:
+            try:
+                admission = authorize_work(SessionLocal, stored_origin(row), row.tenant_id, row.user_id)
+            except NexusDenied:
+                for state in states.values():
+                    if state["status"] not in TERMINAL:
+                        fail_step(row, state, "NEXUS_AUTHORIZATION_DENIED", retryable=False)
+                row.status, row.steps, row.next_check_at = "failed", states, None
+                db.commit()
+                return
         plan = GenerationWorkflow.model_validate(row.definition["plan"])
         for step in plan.steps:
             state = states[step.step_id]
@@ -272,6 +287,8 @@ def advance_workflow(workflow_id):
         active = row.status in ACTIVE
         row.steps = states
         row.next_check_at = utc_now() + timedelta(seconds=CHECK_INTERVAL) if active else None
+        if admission is not None:
+            admission.require_current()
         db.commit()
 
     # Attempt both publications even if one transport call fails.

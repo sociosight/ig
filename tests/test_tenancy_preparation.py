@@ -33,7 +33,7 @@ class TenancyPreparationTests(MediaJobTestCase):
             governance = get_tenancy_governance()
             tenant = db.get(Tenant, "tenant-one")
             user = db.get(User, "user-one")
-            context = get_authenticated_tenant_context(TenantContext(tenant), user, db, governance)
+            context = get_authenticated_tenant_context(None, TenantContext(tenant), user, db)
             with self.assertRaises(HTTPException) as error:
                 get_admin_tenant_context(context)
             self.assertEqual(error.exception.detail, "Tenant admin access required")
@@ -43,14 +43,14 @@ class TenancyPreparationTests(MediaJobTestCase):
                 context.membership.status = status
                 db.flush()
                 with self.assertRaises(HTTPException) as error:
-                    get_authenticated_tenant_context(TenantContext(tenant), user, db, governance)
+                    get_authenticated_tenant_context(None, TenantContext(tenant), user, db)
                 self.assertEqual(error.exception.status_code, 403)
             self.assertIsNone(governance.get_active_membership(db, "missing", user.user_id))
 
-    def test_only_legacy_supported(self):
+    def test_legacy_governance_is_unavailable_in_other_modes(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertIsNotNone(get_tenancy_governance())
-        for mode in ("shadow", "enforce", "invalid"):
+        for mode in ("consumer", "shadow", "enforce", "invalid"):
             with patch.dict(os.environ, {"NEXUS_TENANCY_MODE": mode}), self.assertRaises(RuntimeError):
                 get_tenancy_governance()
 

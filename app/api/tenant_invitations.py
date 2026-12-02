@@ -20,6 +20,7 @@ from app.db.models import (
 from app.tenancy.context import TenantContext
 from app.tenancy.dependencies import (
     get_admin_tenant_context,
+    require_legacy_tenant_governance,
 )
 from app.tenancy.invitations import (
     create_tenant_invitation,
@@ -37,6 +38,7 @@ from app.users.service import (
 router = APIRouter(
     prefix="/tenant/invitations",
     tags=["tenant-invitations"],
+    dependencies=[Depends(require_legacy_tenant_governance)],
 )
 
 

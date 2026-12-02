@@ -90,7 +90,7 @@ def generate_media(
         else:
             submission = submit_media_generation(
                 request, db=db, tenant_id=context.tenant.tenant_id,
-                user_id=context.membership.user_id,
+                user_id=context.membership.user_id, work_origin=context.work_origin,
             )
 
     except ModelSelectionError as exc:

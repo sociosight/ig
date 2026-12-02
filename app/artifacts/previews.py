@@ -134,7 +134,7 @@ def process_source(kind: str, storage_uri: str, size_bytes: int | None) -> tuple
         return data, metadata
 
 
-def ensure_preview(db: Session, artifact: Artifact, *, wait_for_slot: bool = False) -> ArtifactPreview | None:
+def ensure_preview(db: Session, artifact: Artifact, *, wait_for_slot: bool = False, authorize=None) -> ArtifactPreview | None:
     """Return cached/fenced state; None means this instance is at capacity.
 
     No transaction spans media reads, decoding or derivative-storage I/O.
@@ -194,16 +194,24 @@ def ensure_preview(db: Session, artifact: Artifact, *, wait_for_slot: bool = Fal
         stage = "decode"
         diagnostic(identity[0], media_type, stage, "started")
         try:
+            if authorize is not None:
+                authorize()
             data, metadata = process_source(kind, source_uri, size_bytes)
+            if authorize is not None:
+                authorize()
             stage = "store_derivative"
             from app.artifacts.storage.selection import select_write_store
             writer = select_write_store(db, tenant_id=owner_tenant_id, user_id=owner_user_id,
                                         managed_store=artifact_store, original_uri=source_uri)
             uri = writer.put_bytes(filename="preview.webp", data=data)
             track_write(db, uri, artifact_store)
+            if authorize is not None:
+                authorize()
             values = {"status": "ready", "storage_uri": uri, "size_bytes": len(data),
                       "etag": sha256(data).hexdigest(), **metadata}
         except Exception as exc:
+            if stage == "store_derivative":
+                db.rollback()
             diagnostic(identity[0], media_type, stage, "failed", exc)
             code = str(exc) if isinstance(exc, PreviewFailure) else "PROCESSING_FAILED"
             if code not in ERROR_CODES:
@@ -231,7 +239,7 @@ def ensure_preview(db: Session, artifact: Artifact, *, wait_for_slot: bool = Fal
         SLOTS.release()
 
 
-def generate_preview_for_artifact(db: Session, artifact: Artifact) -> ArtifactPreview | None:
+def generate_preview_for_artifact(db: Session, artifact: Artifact, *, authorize=None) -> ArtifactPreview | None:
     """Best-effort producer hook. Call only AFTER committing the original.
 
     Preview transactions may commit/rollback independently of successful media
@@ -244,7 +252,7 @@ def generate_preview_for_artifact(db: Session, artifact: Artifact) -> ArtifactPr
         kind = kind_for(media_type, artifact.mime_type)
         if kind is None:
             return None
-        return ensure_preview(db, artifact, wait_for_slot=True)
+        return ensure_preview(db, artifact, wait_for_slot=True, authorize=authorize)
     except Exception as exc:
         diagnostic(artifact_id, media_type, "preview_transaction", "failed", exc)
         db.rollback()

@@ -37,6 +37,7 @@ def create_user_identity(
     user_id: str,
     issuer: str,
     subject: str,
+    commit: bool = True,
 ) -> UserIdentity:
     identity = UserIdentity(
         identity_id=str(uuid4()),
@@ -46,7 +47,10 @@ def create_user_identity(
     )
 
     db.add(identity)
-    db.commit()
-    db.refresh(identity)
+    if commit:
+        db.commit()
+        db.refresh(identity)
+    else:
+        db.flush()
 
     return identity

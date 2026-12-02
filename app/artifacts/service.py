@@ -133,6 +133,7 @@ def create_uploaded_artifact(
     mime_type: str,
     filename: str,
     origin: str,
+    authorize=None,
 ) -> Artifact:
     db = SessionLocal()
 
@@ -140,6 +141,8 @@ def create_uploaded_artifact(
         # The store allocates an immutable key; filename remains display metadata.
         from app.artifacts.storage.selection import select_write_store
         writer = select_write_store(db, tenant_id=tenant_id, user_id=user_id, managed_store=artifact_store)
+        if authorize is not None:
+            authorize()
         storage_uri = writer.put_bytes(
             filename=filename,
             data=data,
@@ -163,8 +166,10 @@ def create_uploaded_artifact(
             },
         )
 
+        if authorize is not None:
+            authorize().require_current()
         db.commit()
-        generate_preview_for_artifact(db, artifact)
+        generate_preview_for_artifact(db, artifact, authorize=authorize)
         db.refresh(artifact)
 
         return artifact

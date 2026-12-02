@@ -27,6 +27,8 @@ class UserSession(Base):
         index=True,
     )
 
+    oidc_identity_id: Mapped[str | None] = mapped_column(ForeignKey("user_identities.identity_id"))
+
     token_hash: Mapped[str] = mapped_column(
         String(64),
         unique=True,

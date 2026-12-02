@@ -20,6 +20,10 @@ class NexusDenied(RuntimeError):
     pass
 
 
+class NexusInvalidCredential(NexusDenied):
+    pass
+
+
 class NexusUnavailable(RuntimeError):
     pass
 
@@ -60,6 +64,16 @@ class ConsumerProfile:
         return f"https://{urlsplit(self.issuer).netloc}/api/nexus/v1"
 
 
+@dataclass
+class ResourceNonce:
+    value: str | None = field(repr=False)
+    save: Callable[[str], None] = field(repr=False)
+
+    def update(self, value: str) -> None:
+        self.save(value)
+        self.value = value
+
+
 @dataclass(frozen=True)
 class SessionEvidence:
     """Supplied only by a trusted server-side store for one verified OIDC session."""
@@ -69,10 +83,14 @@ class SessionEvidence:
     access_token: str = field(repr=False)
     # A vetted OAuth/DPoP integration supplies a fresh proof for each challenge.
     proof: Callable[[str, str, str | None], str] = field(repr=False)
+    grant_id: str | None = None
+    resource_nonce: ResourceNonce | None = field(repr=False, default=None)
 
 
 class SessionEvidenceStore(Protocol):
     def get(self, session_id: str) -> SessionEvidence | None: ...
+    def is_current(self, session_id: str, evidence: SessionEvidence) -> bool: ...
+    def invalidate(self, session_id: str, evidence: SessionEvidence) -> None: ...
 
 
 class ConsumerTransport(Protocol):
@@ -91,9 +109,10 @@ class NexusHTTP:
         )):
             raise NexusUnavailable("Unsupported Nexus request")
         url = self.profile.resource + path
-        nonce = None
+        initial_nonce = evidence.resource_nonce.value if evidence.resource_nonce else None
+        nonce = initial_nonce
         deadline = monotonic() + 5
-        for _ in range(2):
+        for attempt in range(2):
             try:
                 remaining = deadline - monotonic()
                 if remaining <= 0:
@@ -107,11 +126,13 @@ class NexusHTTP:
                                       timeout=(min(2, remaining), min(3, remaining)),
                                       auth=lambda prepared: prepared, allow_redirects=False, stream=True) as response:
                     # IS uses 404 both for disabled routes and invisible memberships.
-                    if response.status_code == 401 and nonce is None:
+                    if response.status_code == 401 and attempt == 0:
                         challenge = response.headers.get("DPoP-Nonce")
                         if challenge and re.fullmatch(r"[!-~]{1,512}", challenge):
                             nonce = challenge
                             continue
+                    if response.status_code == 401 and 'error="invalid_token"' in response.headers.get("WWW-Authenticate", ""):
+                        raise NexusInvalidCredential("Nexus credential expired or was revoked")
                     if response.status_code in {401, 403, 404}:
                         raise NexusDenied("Nexus did not authorize access")
                     if response.status_code != 200:
@@ -124,6 +145,8 @@ class NexusHTTP:
                     result = json.loads(raw)
                     if not isinstance(result, dict):
                         raise NexusUnavailable("Invalid Nexus response")
+                    if evidence.resource_nonce and nonce and nonce != initial_nonce:
+                        evidence.resource_nonce.update(nonce)
                     return result
             except (NexusDenied, NexusUnavailable):
                 raise
@@ -142,6 +165,7 @@ class TenantAdmission:
     decision_id: str
     operation: str
     valid_until: datetime
+    session_id: str | None = None
 
     def require_current(self, now: datetime | None = None) -> None:
         if (now or utc_now()) >= self.valid_until:
@@ -172,6 +196,8 @@ class NexusTenantAuthority:
             raise NexusDenied("Inactive IG session or unapproved operation")
         try:
             evidence = self.store.get(session.session_id)
+        except (NexusDenied, NexusUnavailable):
+            raise
         except Exception:
             raise NexusUnavailable("IS session evidence unavailable") from None
         if (evidence is None or evidence.expires_at.tzinfo is None
@@ -185,7 +211,7 @@ class NexusTenantAuthority:
             raise NexusDenied("Canonical tenant mapping required")
 
         actor = {"kind": "human", "issuer": identity.issuer, "subject": identity.subject}
-        membership = self.transport.call("GET", f"/tenants/{canonical_id}/membership", evidence)
+        membership = self._call(session_id, "GET", f"/tenants/{canonical_id}/membership", evidence)
         member = membership.get("membership")
         if (membership.get("tenantId") != canonical_id or membership.get("actor") != actor
                 or not isinstance(member, dict) or member.get("role") not in ("owner", "admin", "member")
@@ -194,7 +220,7 @@ class NexusTenantAuthority:
             raise NexusDenied("Effective Nexus membership required")
 
         target = {"applicationId": self.profile.application_id, "operation": operation}
-        decision = self.transport.call("POST", "/access-decisions", evidence, {"tenantId": canonical_id, **target})
+        decision = self._call(session_id, "POST", "/access-decisions", evidence, {"tenantId": canonical_id, **target})
         caller = {"clientId": self.profile.client_id, "applicationId": self.profile.application_id,
                   "environment": self.profile.environment}
         if (decision.get("allowed") is not True or decision.get("code") != "access_allowed"
@@ -222,10 +248,19 @@ class NexusTenantAuthority:
                 or current_identity is None or current_identity.issuer != actor["issuer"]
                 or current_identity.subject != actor["subject"] or current_session is None
                 or current_session.user_id != current_identity.user_id
-                or not is_session_active(current_session) or self.clock() >= deadline):
+                or not is_session_active(current_session) or self.clock() >= deadline
+                or (evidence.grant_id is not None and not self.store.is_current(session_id, evidence))):
             raise NexusDenied("Local tenant mapping or session changed")
         return TenantAdmission(local_tenant_id, canonical_id, session.user_id, member["role"],
-                               decision["decisionId"], operation, deadline)
+                               decision["decisionId"], operation, deadline, session_id)
+
+    def _call(self, session_id, method, path, evidence, body=None):
+        try:
+            return self.transport.call(method, path, evidence, body)
+        except NexusInvalidCredential:
+            if evidence.grant_id is not None:
+                self.store.invalidate(session_id, evidence)
+            raise
 
 
 def _timestamp(value: str) -> datetime:

@@ -9,11 +9,25 @@ from sqlalchemy import select
 from tests.test_media_job_contracts import MediaJobTestCase
 from app.auth.is_oidc import create_pkce_challenge, get_oidc_discovery
 from app.auth.session import get_session_by_token, is_session_active
-from app.db.models import TenantSettings, UserIdentity
+from app.db.models import TenantMembership, TenantSettings, UserIdentity
 
 
 class IsOidcLoginTests(MediaJobTestCase):
     def test_existing_code_pkce_login_binds_issuer_and_subject_and_creates_ig_session(self):
+        self.exercise_login(legacy=True)
+
+    def test_consumer_mode_keeps_human_oidc_and_does_not_depend_on_local_admission(self):
+        self.enterContext(patch.dict("os.environ", {
+            "NEXUS_TENANCY_MODE": "consumer",
+            "IG_NEXUS_ISSUER": "https://is.example.test/api/auth",
+            "IG_NEXUS_ENVIRONMENT": "staging", "IG_NEXUS_BFF_ORIGIN": "https://testserver",
+            "IG_NEXUS_CLIENT_ID": "fixture-consumer",
+            "IG_NEXUS_APPLICATION_ID": "12345678-1234-4234-8234-123456789012",
+            "IG_NEXUS_CANONICAL_TENANT_ID": "22345678-1234-4234-8234-123456789012",
+        }))
+        self.exercise_login(legacy=False)
+
+    def exercise_login(self, *, legacy):
         origin = "https://testserver"
         callback = f"{origin}/v2/auth/is/callback"
         issuer = "https://is.example.test/api/auth"
@@ -36,7 +50,7 @@ class IsOidcLoginTests(MediaJobTestCase):
         provider_get = self.enterContext(patch("app.auth.is_oidc.requests.get", side_effect=lambda url, **_: Mock(
             json=Mock(return_value={discovery_url: discovery, discovery["userinfo_endpoint"]: profile}[url]))))
         with self.sessions() as db, db.begin():
-            db.add(TenantSettings(tenant_id="tenant-one", allow_self_registration=True))
+            db.add(TenantSettings(tenant_id="tenant-one", allow_self_registration=legacy))
 
         login = self.client.get(f"{origin}/v2/auth/is/login", follow_redirects=False)
         self.assertEqual(login.status_code, 302)
@@ -74,3 +88,6 @@ class IsOidcLoginTests(MediaJobTestCase):
             session = get_session_by_token(db, response.cookies["ig_session"])
             self.assertTrue(is_session_active(session))
             self.assertEqual(session.user_id, identity.user_id)
+            self.assertEqual(session.oidc_identity_id, identity.identity_id)
+            membership = db.get(TenantMembership, ("tenant-one", identity.user_id))
+            self.assertEqual(membership is not None, legacy)

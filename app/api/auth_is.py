@@ -10,6 +10,8 @@ from fastapi import (
 from fastapi.responses import (
     RedirectResponse,
 )
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import (
@@ -27,8 +29,7 @@ from app.auth.is_oidc import (
     verify_id_token,
 )
 from app.auth.session import create_session
-from app.db.models import User
-from app.db.models import TenantMembership
+from app.db.models import TenantMembership, User, UserIdentity
 from app.tenancy.context import (
     TenantContext,
 )
@@ -307,16 +308,40 @@ def is_callback(
             detail="Unknown OIDC flow",
         )
 
-    user, membership = (
-        get_or_create_is_user(
-            db,
-            tenant_id=(
-                tenant_context.tenant.tenant_id
-            ),
-            issuer=issuer,
-            claims=userinfo,
+    from app.tenancy.governance import consumer_mode
+    if consumer_mode():
+        from app.auth.nexus_oauth import configuration
+        from app.tenancy.nexus import NexusUnavailable
+        try:
+            expected_issuer = configuration().profile.issuer
+        except NexusUnavailable:
+            raise HTTPException(503, "Nexus identity configuration unavailable") from None
+        if issuer != expected_issuer:
+            raise HTTPException(403, "IS identity issuer does not match Nexus")
+        if user is None:
+            email = userinfo.get("email")
+            if not isinstance(email, str) or not email.strip():
+                raise HTTPException(400, "IS identity does not contain an email address")
+            name, picture = userinfo.get("name"), userinfo.get("picture")
+            try:
+                with db.begin_nested():
+                    user = create_external_user(db, email=email, name=name if isinstance(name, str) else None,
+                                                picture_url=picture if isinstance(picture, str) else None, commit=False)
+                    create_user_identity(db, user_id=user.user_id, issuer=issuer, subject=subject, commit=False)
+            except IntegrityError:
+                user = get_user_by_external_identity(db, issuer=issuer, subject=subject)
+                if user is None:
+                    raise
+    else:
+        user, _ = get_or_create_is_user(
+            db, tenant_id=tenant_context.tenant.tenant_id, issuer=issuer, claims=userinfo,
         )
-    )
+    identity_id = db.scalar(select(UserIdentity.identity_id).where(
+        UserIdentity.user_id == user.user_id, UserIdentity.issuer == issuer,
+        UserIdentity.subject == subject,
+    ))
+    if identity_id is None:
+        raise HTTPException(403, "Verified IS identity is unavailable")
 
     update_last_login(
         db,
@@ -326,6 +351,7 @@ def is_callback(
     _, session_token = create_session(
         db,
         user_id=user.user_id,
+        oidc_identity_id=identity_id,
     )
 
     response = RedirectResponse(

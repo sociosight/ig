@@ -5,7 +5,7 @@ from sqlalchemy import select, update
 
 from app.core.time import utc_now
 from app.db.database import SessionLocal
-from app.db.models import Job, Execution
+from app.db.models import Job, Execution, ImageRequest
 from app.jobs.handlers import get_handler
 from ig_core.execution.result import Completed, Pending
 from ig_core.artifacts.media_metadata import inspect_media
@@ -21,6 +21,8 @@ from app.executions.service import (
     apply_execution_result, complete_execution, create_execution, fail_execution, wait_execution,
 )
 from app.core.logging import configure_logging
+from app.tenancy.nexus import NexusDenied, NexusUnavailable
+from app.tenancy.nexus_access import authorize_work, check_work_authorization, work_authorization_scope, work_origin
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -71,12 +73,21 @@ def execute_job(job_id: str) -> None:
             audit(job, execution, "prepared")
         db.commit()
         claimed = True
-        with cancellation_scope(job_id, SessionLocal), execution_scope(job_id, execution_id):
+        origin = work_origin(job)
+        db.rollback()
+
+        def authorize():
+            return authorize_work(SessionLocal, origin, tenant_id, user_id)
+
+        with (cancellation_scope(job_id, SessionLocal), execution_scope(job_id, execution_id),
+              work_authorization_scope(authorize)):
             check_cancellation()
+            check_work_authorization()
             result = get_handler(capability)(input_data, tenant_id=tenant_id, user_id=user_id)
             if isinstance(result, Completed) and result.artifact is not None:
                 check_cancellation()
                 properties = inspect_media(result.artifact.data, result.artifact.media_type)
+                check_work_authorization()
                 writer = select_write_store(db, tenant_id=tenant_id, user_id=user_id, managed_store=artifact_store)
                 db.rollback()
                 staged = stage_media_result(result.artifact, writer=writer)
@@ -88,6 +99,7 @@ def execute_job(job_id: str) -> None:
                 db.rollback()
                 schedule_continuation(job_id)
                 return
+        publication = authorize() if staged is not None else None
         if not _own_running(db, job_id, execution_id):
             acknowledge_cancellation(db, job_id, result)
             db.commit()
@@ -112,6 +124,8 @@ def execute_job(job_id: str) -> None:
             complete_execution(db, execution)
             job.status = "completed"
             job.completed_at = utc_now()
+        if publication is not None:
+            publication.require_current()
         db.commit()
         published = staged is not None
     except JobCancelled:
@@ -130,12 +144,15 @@ def execute_job(job_id: str) -> None:
             else:
                 job = db.scalar(select(Job).where(Job.job_id == job_id).execution_options(populate_existing=True))
                 execution = db.get(Execution, execution_id, populate_existing=True)
+                denied = isinstance(exc, (NexusDenied, NexusUnavailable))
                 if capability == "video.generate":
                     from app.jobs.video_lifecycle import terminal_failure
                     phase = (execution.metadata_json or {}).get("video_lifecycle", {}).get("phase")
                     from ig_core.providers.video import VideoProviderRejected, VideoProviderTerminalError
                     from ig_core.media.validation import MediaRequestValidationError
-                    if isinstance(exc, VideoProviderRejected):
+                    if denied:
+                        code = "NEXUS_AUTHORIZATION_REQUIRED"
+                    elif isinstance(exc, VideoProviderRejected):
                         code = exc.code
                     elif isinstance(exc, MediaRequestValidationError):
                         code = "VIDEO_PROVIDER_INVALID_REQUEST"
@@ -145,10 +162,17 @@ def execute_job(job_id: str) -> None:
                         code = "VIDEO_SUBMISSION_UNCERTAIN" if phase == "submitting" else "VIDEO_CHECKPOINT_INVALID"
                     terminal_failure(job, execution, code, utc_now())
                 else:
-                    fail_execution(db, execution, error_message=str(exc))
+                    message = "NEXUS_AUTHORIZATION_REQUIRED" if denied else str(exc)
+                    fail_execution(db, execution, error_message=message)
                     job.status = "failed"
-                    job.error_message = str(exc)
+                    job.error_message = message
                     job.completed_at = utc_now()
+                if denied and capability == "image.generate":
+                    db.execute(update(ImageRequest).where(
+                        ImageRequest.request_id == input_data.get("request_id"),
+                        ImageRequest.tenant_id == tenant_id, ImageRequest.user_id == user_id,
+                        ImageRequest.status == "generating",
+                    ).values(status="failed"))
                 db.commit()
         raise
     finally:

@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_db
 from app.tenancy.dependencies import get_authenticated_tenant_context
+from app.tenancy.nexus_access import work_origin
 from app.workflows.presets import WorkflowSubmission, preset_catalog
 from app.workflows.service import (
     WorkflowConflict, create_workflow, publish_wake, recover_workflows, request_cancel,
@@ -35,12 +36,13 @@ def list_presets(owner=Depends(workflow_owner), db: Session = Depends(get_db)):
 
 @router.post("/workflows", status_code=202)
 def submit_workflow(body: WorkflowSubmission, request: Request,
-                    owner=Depends(workflow_owner), db: Session = Depends(get_db)):
+                    owner=Depends(workflow_owner), db: Session = Depends(get_db),
+                    context=Depends(get_authenticated_tenant_context)):
     keys = request.headers.getlist("idempotency-key")
     if keys and (len(keys) != 1 or not keys[0].strip() or len(keys[0]) > 128):
         raise HTTPException(400, "Invalid Idempotency-Key")
     try:
-        row = create_workflow(db, *owner, body, keys[0] if keys else None)
+        row = create_workflow(db, *owner, body, keys[0] if keys else None, work_origin=context.work_origin)
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
@@ -68,9 +70,13 @@ def cancel_workflow(workflow_id: str, owner=Depends(workflow_owner), db: Session
 
 
 @router.post("/workflows/{workflow_id}/retry", status_code=202)
-def retry_workflow(workflow_id: str, owner=Depends(workflow_owner), db: Session = Depends(get_db)):
+def retry_workflow(workflow_id: str, owner=Depends(workflow_owner), db: Session = Depends(get_db),
+                   context=Depends(get_authenticated_tenant_context)):
+    row = owned_workflow(workflow_id, owner, db, lock=True)
+    if work_origin(row) != context.work_origin:
+        raise HTTPException(409, "Retry requires the originating workflow authorization")
     try:
-        request_retry(db, owned_workflow(workflow_id, owner, db, lock=True))
+        request_retry(db, row)
     except WorkflowConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     publish_wake(workflow_id)

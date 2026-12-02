@@ -3,7 +3,12 @@ from urllib.parse import urlsplit
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import get_db
+from app.auth.dependencies import SESSION_COOKIE_NAME, get_current_user, get_db
+from app.auth.nexus_oauth import AUTHORIZE_PATH
+from app.db.models import TenantMembership, User
+from app.tenancy.governance import consumer_mode, get_tenancy_governance
+from app.tenancy.nexus import NexusDenied, NexusUnavailable
+from app.tenancy.nexus_access import WorkOrigin, authorize_request
 from app.tenancy.context import TenantContext
 from app.tenancy.service import get_tenant_by_hostname
 
@@ -43,12 +48,8 @@ def get_tenant_context(
         tenant=tenant,
     )
 
-from app.auth.dependencies import get_current_user
-from app.db.models import User
-from app.tenancy.governance import TenancyGovernance, get_tenancy_governance
-
-
 def get_authenticated_tenant_context(
+    request: Request,
     tenant_context: TenantContext = Depends(
         get_tenant_context
     ),
@@ -56,12 +57,24 @@ def get_authenticated_tenant_context(
         get_current_user
     ),
     db: Session = Depends(get_db),
-    governance: TenancyGovernance = Depends(get_tenancy_governance),
 ) -> TenantContext:
     from app.auth.principal import RequestPrincipal
+    if consumer_mode():
+        try:
+            admission = authorize_request(db, request, request.cookies.get(SESSION_COOKIE_NAME),
+                                          tenant_context.tenant.tenant_id, current_user.user_id)
+        except NexusDenied:
+            raise HTTPException(403, {"code": "NEXUS_ACCESS_DENIED", "authorize_path": AUTHORIZE_PATH}) from None
+        except NexusUnavailable:
+            raise HTTPException(503, {"code": "NEXUS_UNAVAILABLE"}) from None
+        membership = TenantMembership(tenant_id=admission.local_tenant_id, user_id=admission.user_id,
+                                      role=admission.role, status="active")
+        return RequestPrincipal(tenant=tenant_context.tenant, membership=membership, actor_user=current_user,
+                                actor_user_id=admission.user_id, tenant_id=admission.local_tenant_id,
+                                work_origin=WorkOrigin(admission.session_id, admission.canonical_tenant_id))
     if isinstance(tenant_context, RequestPrincipal) and tenant_context.caller_type in {"service", "editor"}:
         return tenant_context
-    membership = governance.get_active_membership(
+    membership = get_tenancy_governance().get_active_membership(
         db,
         tenant_context.tenant.tenant_id,
         current_user.user_id,
@@ -86,7 +99,8 @@ def get_admin_tenant_context(
     if (
         getattr(context, "caller_type", "user") in {"service", "editor"}
         or context.membership is None
-        or context.membership.role != "admin"
+        or (context.membership.role != "admin"
+            and not (context.work_origin is not None and context.membership.role == "owner"))
     ):
         raise HTTPException(
             status_code=403,
@@ -113,3 +127,8 @@ def require_same_origin_write(request: Request) -> None:
             allowed = False
     if not allowed:
         raise HTTPException(403, "Cross-origin tenant settings change denied")
+
+
+def require_legacy_tenant_governance() -> None:
+    if consumer_mode():
+        raise HTTPException(403, "Tenant membership is managed by Nexus")

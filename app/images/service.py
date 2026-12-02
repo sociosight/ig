@@ -17,6 +17,7 @@ def submit_image_generation(
     media_request: dict | None = None,
     defer_dispatch: bool = False,
     accepted_candidate=None,
+    work_origin=None,
 ) -> ImageRequest:
     if media_request is None:
         job_input = {
@@ -62,7 +63,7 @@ def submit_image_generation(
 
     try:
         create_job(db, capability="image.generate", input_data=job_input,
-                   tenant_id=tenant_id, user_id=user_id, defer_dispatch=defer_dispatch)
+                   tenant_id=tenant_id, user_id=user_id, defer_dispatch=defer_dispatch, work_origin=work_origin)
     except Exception:
         if defer_dispatch:
             raise

@@ -83,7 +83,7 @@ def submit_job(
         capability=request.capability,
         input_data=request.input,
         tenant_id=context.tenant.tenant_id,
-        user_id=context.membership.user_id,
+        user_id=context.membership.user_id, work_origin=context.work_origin,
     )
 
     return job_to_dict(job)

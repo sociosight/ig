@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.principal import RequestPrincipal
 from app.db.models import ServiceCredential, Tenant, User, UserIdentity
-from app.tenancy.governance import get_tenancy_governance
+from app.tenancy.governance import consumer_mode, get_tenancy_governance
 
 from app.auth.service_contract import AUDIENCE, TOKEN_TYPE, MAX_TOKEN_SECONDS, SCOPES
 
@@ -52,6 +52,8 @@ def service_principal(request: Request, db: Session) -> RequestPrincipal | None:
     authorization = request.headers.getlist("authorization")
     if not authorization:
         return None
+    if consumer_mode():
+        fail(403, "NEXUS_DELEGATION_UNAVAILABLE")
     if "ig_session" in request.cookies:
         fail(400, "AMBIGUOUS_AUTHENTICATION")
     cached = getattr(request.state, "service_principal", None)

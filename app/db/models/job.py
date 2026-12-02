@@ -41,6 +41,9 @@ class Job(Base):
         nullable=True,
     )
 
+    origin_session_id: Mapped[str | None] = mapped_column(String(36))
+    origin_nexus_tenant_id: Mapped[str | None] = mapped_column(String(36))
+
     capability: Mapped[str] = mapped_column(
         String(100),
         index=True,

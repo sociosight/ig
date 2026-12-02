@@ -1,17 +1,13 @@
 """Prepare public registration material for an IG OAuth Consumer assertion key."""
 
 import argparse
-import base64
 from contextlib import contextmanager
 from getpass import getpass, GetPassWarning
-import hashlib
 import json
 import os
 from pathlib import Path
 import stat
 from tempfile import NamedTemporaryFile
-from time import time
-from uuid import uuid4
 import warnings
 
 from cryptography.hazmat.primitives import serialization
@@ -19,36 +15,18 @@ from cryptography.hazmat.primitives.asymmetric import ec
 import jwt
 
 
-def _base64url(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+from app.auth.nexus_crypto import assertion_jwk, client_assertion, configured_assertion_key, thumbprint
 
 
 def public_registration(key: ec.EllipticCurvePrivateKey) -> dict:
-    if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
-        raise ValueError("Expected a P-256 client assertion key")
-    coordinates = key.public_key().public_numbers()
-    public_jwk = {
-        "crv": "P-256",
-        "kty": "EC",
-        "x": _base64url(coordinates.x.to_bytes(32, "big")),
-        "y": _base64url(coordinates.y.to_bytes(32, "big")),
-    }
-    canonical = json.dumps(public_jwk, sort_keys=True, separators=(",", ":")).encode("ascii")
-    thumbprint = _base64url(hashlib.sha256(canonical).digest())
-    public_jwk.update(kid=f"ig-consumer-{thumbprint}", alg="ES256", use="sig")
-
-    # Round trip through the exported public JWK using an isolated assertion.
+    public_jwk = assertion_jwk(key)
+    # Round trip through the exported JWK with an assertion local to this process.
     audience = "https://issuer.invalid/api/auth/oauth2/token"
     client_id = "ig-key-check"
-    now = int(time())
-    assertion = jwt.encode(
-        {"iss": client_id, "sub": client_id, "aud": audience, "iat": now,
-         "exp": now + 60, "jti": str(uuid4())},
-        key, algorithm="ES256", headers={"kid": public_jwk["kid"]},
-    )
+    assertion = client_assertion(key, client_id, audience)
     jwt.decode(assertion, jwt.PyJWK.from_dict(public_jwk).key, algorithms=["ES256"],
                audience=audience, issuer=client_id, subject=client_id)
-    return {"jwks": {"keys": [public_jwk]}, "rfc7638_sha256": thumbprint}
+    return {"jwks": {"keys": [public_jwk]}, "rfc7638_sha256": thumbprint(public_jwk)}
 
 
 def _private_key_path(path: Path) -> Path:
@@ -94,9 +72,19 @@ def read_registration(path: Path, password: bytes) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("generate", "inspect"))
-    parser.add_argument("private_key", type=Path, help="Encrypted PKCS#8 path in a private directory")
+    parser.add_argument("action", choices=("generate", "inspect", "configured"))
+    parser.add_argument("private_key", type=Path, nargs="?", help="Encrypted PKCS#8 path in a private directory")
     args = parser.parse_args()
+    if args.action == "configured":
+        if args.private_key is not None:
+            parser.error("configured reads the IG backend secret")
+        try:
+            print(json.dumps(public_registration(configured_assertion_key()), indent=2))
+        except (KeyError, ValueError, TypeError, jwt.PyJWTError):
+            parser.exit(1, "Configured IG assertion key is unavailable or invalid.\n")
+        return
+    if args.private_key is None:
+        parser.error("generate and inspect require a private key path")
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", GetPassWarning)

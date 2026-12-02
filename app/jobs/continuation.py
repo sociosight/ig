@@ -24,6 +24,8 @@ from app.jobs.cancellation import (
 )
 from app.jobs.handlers import get_resume_handler
 from app.jobs.provider import get_job_queue
+from app.tenancy.nexus import NexusDenied
+from app.tenancy.nexus_access import WorkOrigin, authorize_work, check_work_authorization, work_authorization_scope, work_origin
 from ig_core.execution.result import Completed, HandlerResult, Pending, ProviderOperation, TerminalOperationError
 
 CONTINUATION_DELAY_SECONDS = 30
@@ -50,6 +52,7 @@ class _PollClaim:
     user_id: str
     capability: str
     operation: ProviderOperation
+    origin: WorkOrigin | None
 
 
 def schedule_continuation(job_id: str) -> bool:
@@ -192,7 +195,7 @@ def _claim_operation(job_id: str, continuation_id: str) -> _PollClaim | None:
         # ORM objects that could lazily open another transaction during polling.
         claim = _PollClaim(
             job_id, execution.execution_id, continuation_id, claim_id,
-            job.tenant_id, job.user_id, job.capability, operation,
+            job.tenant_id, job.user_id, job.capability, operation, work_origin(job),
         )
         if job.capability == "video.generate":
             from app.jobs.video_lifecycle import audit
@@ -251,6 +254,7 @@ def _finalize_claim(claim: _PollClaim, result: HandlerResult | TerminalOperation
             from app.artifacts.storage.selection import select_write_store
             from app.artifacts.service import artifact_store
             writer = select_write_store(db, tenant_id=claim.tenant_id, user_id=claim.user_id, managed_store=artifact_store)
+        authorize_work(SessionLocal, claim.origin, claim.tenant_id, claim.user_id)
         staged = stage_media_result(result.artifact, writer=writer)
         try:
             media_properties = inspect_media(result.artifact.data, result.artifact.media_type)
@@ -262,6 +266,9 @@ def _finalize_claim(claim: _PollClaim, result: HandlerResult | TerminalOperation
 
     artifact_published = False
     try:
+        publication = None
+        if isinstance(result, Completed):
+            publication = authorize_work(SessionLocal, claim.origin, claim.tenant_id, claim.user_id)
         with SessionLocal() as db:
             # A conditional no-op update both fences stale workers and locks the row
             # for this short finalization transaction. Lease expiry alone does not
@@ -343,10 +350,13 @@ def _finalize_claim(claim: _PollClaim, result: HandlerResult | TerminalOperation
             if claim.capability == "video.generate":
                 from app.jobs.video_lifecycle import audit
                 audit(job, execution, "poll_finalized", _utc_now())
+            if publication is not None:
+                publication.require_current()
             db.commit()
             artifact_published = staged is not None
             if staged is not None:
-                generate_preview_for_artifact(db, artifact)
+                generate_preview_for_artifact(db, artifact, authorize=lambda: authorize_work(
+                    SessionLocal, claim.origin, claim.tenant_id, claim.user_id))
             return True
     finally:
         if staged is not None and not artifact_published:
@@ -367,10 +377,17 @@ def continue_job(job_id: str, continuation_id: str) -> None:
         return
 
     handler = get_resume_handler(claim.capability)
+
+    def authorize():
+        return authorize_work(SessionLocal, claim.origin, claim.tenant_id, claim.user_id)
+
     try:
-        with cancellation_scope(job_id, SessionLocal):
+        with cancellation_scope(job_id, SessionLocal), work_authorization_scope(authorize):
             check_cancellation()
+            check_work_authorization()
             result = handler(claim.operation, tenant_id=claim.tenant_id, user_id=claim.user_id)
+    except NexusDenied:
+        result = TerminalOperationError("Nexus authorization denied", code="NEXUS_AUTHORIZATION_REQUIRED")
     except TerminalOperationError as exc:
         result = exc
     except JobCancelled:
@@ -390,7 +407,12 @@ def continue_job(job_id: str, continuation_id: str) -> None:
         if canceled:
             return
         raise
-    if not _finalize_claim(claim, result):
-        return  # A newer owner/checkpoint superseded this worker.
+    try:
+        if not _finalize_claim(claim, result):
+            return  # A newer owner/checkpoint superseded this worker.
+    except NexusDenied:
+        _finalize_claim(claim, TerminalOperationError(
+            "Nexus authorization denied", code="NEXUS_AUTHORIZATION_REQUIRED"))
+        return
     if isinstance(result, Pending):
         schedule_continuation(job_id)

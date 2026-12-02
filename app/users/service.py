@@ -90,6 +90,7 @@ def create_external_user(
     email: str,
     name: str | None = None,
     picture_url: str | None = None,
+    commit: bool = True,
 ) -> User:
     """
     Create an IG application principal for a user
@@ -112,8 +113,11 @@ def create_external_user(
     )
 
     db.add(user)
-    db.commit()
-    db.refresh(user)
+    if commit:
+        db.commit()
+        db.refresh(user)
+    else:
+        db.flush()
 
     return user
 

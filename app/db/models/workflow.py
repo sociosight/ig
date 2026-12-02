@@ -17,6 +17,9 @@ class MediaWorkflow(Base):
     workflow_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.tenant_id"))
     user_id: Mapped[str] = mapped_column(ForeignKey("users.user_id"))
+    origin_session_id: Mapped[str | None] = mapped_column(String(36))
+    origin_nexus_tenant_id: Mapped[str | None] = mapped_column(String(36))
+
     submission_key: Mapped[str | None] = mapped_column(String(128))
     submission_hash: Mapped[str] = mapped_column(String(64))
     definition: Mapped[dict] = mapped_column(JSON)

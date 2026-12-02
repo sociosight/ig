@@ -1,4 +1,5 @@
 import uuid
+from app.tenancy.nexus_access import check_work_authorization
 from app.artifacts.orphans import track_write
 from dataclasses import replace
 from sqlalchemy import select
@@ -237,6 +238,7 @@ def generate_image(
     )
 
     check_cancellation()
+    check_work_authorization()
     return provider.generate(
         provider_request
     )
@@ -257,6 +259,7 @@ def persist_image_result(
     extension = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}.get(result.mime_type, "png")
     filename = f"{uuid.uuid4()}.{extension}"
 
+    check_work_authorization()
     from app.artifacts.storage.selection import select_write_store
     writer = select_write_store(db, tenant_id=image_record.tenant_id, user_id=image_record.user_id, managed_store=artifact_store)
     storage_uri = (
@@ -485,14 +488,17 @@ def execute_image_generation(
                 result=result,
             )
 
+            publication = check_work_authorization()
             complete_image_record(
                 image_record,
                 artifact=artifact,
                 result=result,
             )
 
+            if publication is not None:
+                publication.require_current()
             db.commit()
-            generate_preview_for_artifact(db, artifact)
+            generate_preview_for_artifact(db, artifact, authorize=check_work_authorization)
 
             return build_handler_result(
                 artifact=artifact,

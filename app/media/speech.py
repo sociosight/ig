@@ -1,4 +1,5 @@
 """Tenant speech admission and execution through the provider-neutral contract."""
+from app.tenancy.nexus_access import check_work_authorization
 from app.db.database import SessionLocal
 from app.jobs.cancellation import check_cancellation
 from app.media.model_governance import model_policy, registered_model, validate_selected_model
@@ -58,6 +59,7 @@ def execute_speech_generation(input_data: dict, *, tenant_id: str, user_id: str 
         credentials = get_provider_credentials(db, tenant_id=tenant_id, provider=provider)
         adapter = adapter_type.from_config(credentials=credentials, config=row.config_json, model=model)
     check_cancellation()
+    check_work_authorization()
     artifact = adapter.synthesize(request)
     if artifact.media_type != "audio":
         raise SpeechProviderError("SPEECH_INVALID_AUDIO: Provider returned a different media type")

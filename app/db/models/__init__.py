@@ -1,3 +1,4 @@
+from app.db.models.nexus_consumer import NexusConsumerFlow, NexusConsumerGrant
 from app.db.models.workflow import MediaWorkflow
 from app.db.models.drive_connection import DriveConnection, DriveOAuthState
 from app.db.models.artifact_lineage import ArtifactGeneration, ArtifactInput
@@ -20,7 +21,7 @@ from app.db.models.user_identity import UserIdentity
 from app.db.models.user_session import UserSession
 
 __all__ = [
-    "MediaWorkflow",
+    "MediaWorkflow", "NexusConsumerFlow", "NexusConsumerGrant",
     "DriveConnection", "DriveOAuthState",
     "EditorSession", "EditorAttempt",
     "ArtifactGeneration", "ArtifactInput",

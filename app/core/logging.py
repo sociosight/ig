@@ -49,9 +49,10 @@ class DriveOAuthLogFilter(logging.Filter):
         import re
         def redact(value):
             rendered = str(value)
-            if "/v2/user/storage/google-drive/callback?" not in rendered:
+            if "/callback" not in rendered:
                 return value
-            return re.sub(r"(/v2/user/storage/google-drive/callback)\?[^\s\"']*", r"\1?[redacted]", rendered)
+            return re.sub(r"(/v2/(?:user/storage/google-drive|auth/nexus)/callback/?)\?[^\s\"']*",
+                          r"\1?[redacted]", rendered)
         # Preserve positional arguments: Uvicorn's AccessFormatter unpacks them.
         record.msg = redact(record.msg)
         if isinstance(record.args, tuple):

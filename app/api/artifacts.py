@@ -1,4 +1,5 @@
 from datetime import datetime
+from functools import partial
 from app.artifacts.retention import unavailable
 from app.core.time import utc_iso
 from app.artifacts.schemas import ArtifactProvenance
@@ -21,8 +22,11 @@ from app.artifacts.service import (
     list_artifacts,
     create_uploaded_artifact,
 )
+from app.db.database import SessionLocal
 from app.db.models import Artifact, ArtifactPreview
 from app.tenancy.context import TenantContext
+from app.tenancy.nexus import NexusDenied, NexusUnavailable
+from app.tenancy.nexus_access import authorize_work
 from app.tenancy.dependencies import (
     get_authenticated_tenant_context,
 )
@@ -207,14 +211,17 @@ async def upload_artifact(
             f"upload.{extension}"
         )
 
-    artifact = await run_in_threadpool(create_uploaded_artifact,
-        tenant_id=context.tenant.tenant_id,
-        user_id=context.membership.user_id,
-        data=data,
-        mime_type=mime_type,
-        filename=filename,
-        origin=origin,
-    )
+    tenant_id, user_id = context.tenant.tenant_id, context.membership.user_id
+    authorize = (partial(authorize_work, SessionLocal, context.work_origin, tenant_id, user_id)
+                 if context.work_origin is not None else None)
+    try:
+        artifact = await run_in_threadpool(create_uploaded_artifact, tenant_id=tenant_id, user_id=user_id,
+                                           data=data, mime_type=mime_type, filename=filename, origin=origin,
+                                           authorize=authorize)
+    except NexusDenied:
+        raise HTTPException(403, {"code": "NEXUS_ACCESS_DENIED"}) from None
+    except NexusUnavailable:
+        raise HTTPException(503, {"code": "NEXUS_UNAVAILABLE"}) from None
 
     return artifact_to_dict(
         artifact, previews.metadata_for_artifacts(db, [artifact])[artifact.artifact_id]

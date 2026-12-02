@@ -55,7 +55,7 @@ def generate_image(
     try:
         image_record = submit_image_generation(
             db, prompt=request.prompt, tenant_id=context.tenant.tenant_id,
-            user_id=context.membership.user_id,
+            user_id=context.membership.user_id, work_origin=context.work_origin,
         )
     except (ImageProviderConfigurationError, MediaRequestValidationError) as exc:
         raise HTTPException(status_code=400, detail={

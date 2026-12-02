@@ -83,6 +83,7 @@ def submit_media_generation(
     user_id: str,
     defer_dispatch: bool = False,
     accepted_candidate=None,
+    work_origin=None,
 ) -> MediaSubmission:
     if request.media_type == "audio" and request.operation is None:
         raise MediaCapabilityNotAvailableError(CAPABILITIES["audio"])
@@ -108,7 +109,7 @@ def submit_media_generation(
             audit = legacy_snapshot(request, selection["provider"], selection["model"], "LEGACY_SPEECH_ROUTING")
         job = create_job(
             db, capability="audio.generate", tenant_id=tenant_id, user_id=user_id,
-            defer_dispatch=defer_dispatch,
+            defer_dispatch=defer_dispatch, work_origin=work_origin,
             input_data={"request_version": "1", "media_type": "audio",
                         "request": request.model_dump(), "speech": payload.model_dump(),
                         "selection": selection, "selection_audit": audit},
@@ -125,7 +126,7 @@ def submit_media_generation(
         request = resolved_video_request(request, selection)
         job = create_job(
             db, capability="video.generate", tenant_id=tenant_id, user_id=user_id,
-            defer_dispatch=defer_dispatch,
+            defer_dispatch=defer_dispatch, work_origin=work_origin,
             input_data={"request_version": "1", "media_type": "video",
                         "request": request.model_dump(), "selection": asdict(selection), "selection_audit": audit},
         )
@@ -151,7 +152,7 @@ def submit_media_generation(
     image_record = submit_image_generation(
         db,
         prompt=request.intent.description,
-        defer_dispatch=defer_dispatch,
+        defer_dispatch=defer_dispatch, work_origin=work_origin,
         accepted_candidate=accepted_candidate,
         tenant_id=tenant_id,
         user_id=user_id,

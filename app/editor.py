@@ -17,7 +17,7 @@ from app.core.time import utc_now, utc_iso
 from app.db.models import EditorSession, EditorAttempt, ServiceCredential, UserIdentity, User, Tenant, Execution
 from ig_core.media.schemas import MediaGenerationRequest
 from ig_core.media.validation import video_operation
-from app.tenancy.governance import get_tenancy_governance
+from app.tenancy.governance import consumer_mode, get_tenancy_governance
 
 
 def origin(value):
@@ -99,6 +99,8 @@ def editor_base_url():
 
 
 def resolve_binding(db, session):
+    if consumer_mode():
+        fail(403, "NEXUS_DELEGATION_UNAVAILABLE")
     key = db.get(ServiceCredential, session.credential_id)
     identity = db.get(UserIdentity, session.identity_id)
     tenant = db.get(Tenant, session.tenant_id)
