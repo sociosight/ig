@@ -19,7 +19,7 @@ from app.auth.nexus_crypto import dpop_proof, hash_b64, load_p256_pem
 from app.auth.nexus_oauth import NexusConfiguration, authorization_url, custody_cipher
 from app.auth.session import is_session_active
 from app.core.time import as_utc, utc_now
-from app.db.models import NexusConsumerFlow, NexusConsumerGrant, Tenant, UserIdentity, UserSession
+from app.db.models import IsOidcFlow, NexusConsumerFlow, NexusConsumerGrant, Tenant, UserIdentity, UserSession
 from app.tenancy.nexus import NexusDenied, NexusUnavailable, ResourceNonce, SessionEvidence
 
 FLOW_TTL = timedelta(minutes=10)
@@ -165,6 +165,6 @@ class DatabaseEvidenceStore:
 
 def purge_expired(db):
     now = utc_now()
-    for model in (NexusConsumerFlow, NexusConsumerGrant):
+    for model in (IsOidcFlow, NexusConsumerFlow, NexusConsumerGrant):
         db.execute(delete(model).where(model.expires_at <= now))
     db.commit()

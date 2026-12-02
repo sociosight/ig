@@ -9,6 +9,7 @@ from app.db.models import Tenant, User, UserIdentity
 from app.tenancy.context import TenantContext
 from app.tenancy.dependencies import get_authenticated_tenant_context, get_admin_tenant_context
 from app.tenancy.governance import get_tenancy_governance
+from app.tenancy.nexus import NexusDenied
 from app.tenancy.reconciliation import reconcile_tenancy
 from app.tenancy.service import get_canonical_tenant_id, get_tenant_by_canonical_id
 
@@ -50,9 +51,12 @@ class TenancyPreparationTests(MediaJobTestCase):
     def test_legacy_governance_is_unavailable_in_other_modes(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertIsNotNone(get_tenancy_governance())
-        for mode in ("consumer", "shadow", "enforce", "invalid"):
+        for mode in ("consumer", "invalid"):
             with patch.dict(os.environ, {"NEXUS_TENANCY_MODE": mode}), self.assertRaises(RuntimeError):
                 get_tenancy_governance()
+        with patch.dict(os.environ, {"NEXUS_TENANCY_MODE": "enforce"}), self.sessions() as db:
+            with self.assertRaises(NexusDenied):
+                get_tenancy_governance().get_active_membership(db, "tenant-one", "user-one")
 
     def test_audit_is_read_only_and_identifies_unmapped_users(self):
         with self.sessions() as db:

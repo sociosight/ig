@@ -18,7 +18,7 @@ class IsOidcLoginTests(MediaJobTestCase):
 
     def test_consumer_mode_keeps_human_oidc_and_does_not_depend_on_local_admission(self):
         self.enterContext(patch.dict("os.environ", {
-            "NEXUS_TENANCY_MODE": "consumer",
+            "NEXUS_TENANCY_MODE": "enforce",
             "IG_NEXUS_ISSUER": "https://is.example.test/api/auth",
             "IG_NEXUS_ENVIRONMENT": "staging", "IG_NEXUS_BFF_ORIGIN": "https://testserver",
             "IG_NEXUS_CLIENT_ID": "fixture-consumer",

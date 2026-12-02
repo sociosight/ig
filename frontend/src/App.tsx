@@ -9,17 +9,27 @@ import { WorkflowLab } from "./components/WorkflowLab";
 import { Jobs } from "./components/Jobs";
 import { Executions } from "./components/Executions";
 import { getCurrentUser, logout, type User } from "./api/auth";
-import { safeMessage } from "./api/client";
+import { ApiError, safeMessage } from "./api/client";
 import { useGenerationFeed } from "./hooks/useGenerationFeed";
 
 function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<void> }) {
     const [view, setView] = useState<WorkspaceView>(() => workspaceView(window.location, window.history.state?.igView));
     const feed = useGenerationFeed();
     const [admin, setAdmin] = useState(false);
+    const [nexusAccess, setNexusAccess] = useState<"required" | "authorized">();
     useEffect(() => {
-        let active = true;
-        void getTenantInfo().then(tenant => { if (active) setAdmin(tenant.membership?.role === "admin"); }).catch(() => {});
-        return () => { active = false; };
+        const controller = new AbortController();
+        void getTenantInfo(controller.signal).then(tenant => {
+            if (controller.signal.aborted) return;
+            setAdmin(tenant.membership?.role === "admin");
+            if (tenant.nexus_consumer) setNexusAccess("authorized");
+        }).catch(error => {
+            if (!controller.signal.aborted && error instanceof ApiError
+                && error.status === 403 && error.code === "NEXUS_REAUTHORIZATION_REQUIRED") {
+                setNexusAccess("required");
+            }
+        });
+        return () => controller.abort();
     }, []);
     useEffect(() => {
         const restore = () => setView(workspaceView(window.location, window.history.state?.igView));
@@ -45,6 +55,11 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
                 </div>
             </nav>
             <div className="user-menu"><div className="user-info"><strong>{user.name || user.email}</strong>{user.name && <span>{user.email}</span>}</div>
+                {nexusAccess && <form method="post" action="/v2/auth/nexus/authorize">
+                    <button type="submit" className="logout-button">
+                        {nexusAccess === "required" ? "Authorize Nexus access" : "Renew Nexus access"}
+                    </button>
+                </form>}
                 <button className="logout-button" onClick={() => void onLogout()}>Sign out</button></div>
         </div></header>
         <main className="main">

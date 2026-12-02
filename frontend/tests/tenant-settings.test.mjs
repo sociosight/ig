@@ -129,3 +129,8 @@ test("provider administration uses the registered catalog and omits untouched cr
     });
     assert.equal(saved.has_credentials, true);
 });
+
+test("tenant lookup preserves the renewable Nexus error code without using an external action", async t => {
+    fakeFetch(t, () => json({ detail: { code: "NEXUS_REAUTHORIZATION_REQUIRED", authorize_path: "/v2/auth/nexus/authorize" } }, 403));
+    await assert.rejects(api.getTenantInfo(), error => error.status === 403 && error.code === "NEXUS_REAUTHORIZATION_REQUIRED");
+});

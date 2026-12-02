@@ -1,0 +1,28 @@
+{
+  "ready": false,
+  "applicationKey": "ig",
+  "applicationId": null,
+  "environment": "production",
+  "issuer": "https://auth.castleworld.app/api/auth",
+  "resource": "https://auth.castleworld.app/api/nexus/v1",
+  "callback": "https://ig-rust.vercel.app/v2/auth/is/callback",
+  "origin": "https://ig-rust.vercel.app",
+  "scopes": [
+    "nexus:tenants:read",
+    "nexus:membership:self",
+    "nexus:entitlements:read",
+    "nexus:access:evaluate"
+  ],
+  "operation": "ig:tenant.access",
+  "tokenEndpointAuthMethod": "private_key_jwt",
+  "assertionAlgorithm": "ES256",
+  "grantType": "authorization_code",
+  "pkce": "S256",
+  "dpop": true,
+  "explicitConsent": true,
+  "resourceTokenMaxLifetimeSeconds": 300,
+  "initialEnabled": false,
+  "jwks": null,
+  "kid": null,
+  "rfc7638Sha256": null
+}

@@ -1,11 +1,9 @@
-import hmac
-
 from fastapi import (
     APIRouter,
     Cookie,
     Depends,
     HTTPException,
-    Query,
+    Request,
 )
 from fastapi.responses import (
     RedirectResponse,
@@ -28,8 +26,10 @@ from app.auth.is_oidc import (
     get_post_login_redirect,
     verify_id_token,
 )
-from app.auth.session import create_session
-from app.db.models import TenantMembership, User, UserIdentity
+from app.api.auth_nexus import complete_consumer_callback, matches_consumer_transaction
+from app.auth.is_oidc_transaction import claim_transaction, start_transaction, state_hash
+from app.auth.session import create_session, get_session_by_token, is_session_active
+from app.db.models import IsOidcFlow, TenantMembership, User, UserIdentity, UserSession
 from app.tenancy.context import (
     TenantContext,
 )
@@ -108,95 +108,66 @@ def clear_transient_cookies(
 
 
 @router.get("/login")
-def login_with_is():
-    return start_is_flow(
-        flow="login"
-    )
+def login_with_is(db: Session = Depends(get_db)):
+    return start_is_flow(db, flow="login")
+
+
+def _browser_session(request, db):
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    return get_session_by_token(db, token) if token else None
+
 
 @router.get("/link")
 def link_is_identity(
-    current_user: User = Depends(
-        get_current_user
-    ),
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    return start_is_flow(
-        flow="link"
-    )
+    session = _browser_session(request, db)
+    if session is None or not is_session_active(session) or session.user_id != current_user.user_id:
+        raise HTTPException(403, "An active IG session is required to link an IS identity")
+    return start_is_flow(db, flow="link", session_id=session.session_id)
+
 
 @router.get("/callback")
 def is_callback(
-    code: str | None = Query(
-        default=None
-    ),
-    state: str | None = Query(
-        default=None
-    ),
-    error: str | None = Query(
-        default=None
-    ),
-    error_description: str | None = Query(
-        default=None
-    ),
-    oidc_state: str | None = Cookie(
-        default=None,
-        alias=OIDC_STATE_COOKIE,
-    ),
-    oidc_nonce: str | None = Cookie(
-        default=None,
-        alias=OIDC_NONCE_COOKIE,
-    ),
-    oidc_verifier: str | None = Cookie(
-        default=None,
-        alias=OIDC_VERIFIER_COOKIE,
-    ),
-    oidc_flow: str | None = Cookie(
-        default=None,
-        alias=OIDC_FLOW_COOKIE,
-    ),
-    current_user: User | None = Depends(
-        get_optional_current_user
-    ),
-    tenant_context: TenantContext = Depends(
-        get_tenant_context
-    ),
+    request: Request,
+    oidc_state: str | None = Cookie(default=None, alias=OIDC_STATE_COOKIE),
+    oidc_nonce: str | None = Cookie(default=None, alias=OIDC_NONCE_COOKIE),
+    oidc_verifier: str | None = Cookie(default=None, alias=OIDC_VERIFIER_COOKIE),
+    current_user: User | None = Depends(get_optional_current_user),
+    tenant_context: TenantContext = Depends(get_tenant_context),
     db: Session = Depends(get_db),
 ):
-    if error is not None:
-        detail = error
+    params = request.query_params
+    state = params.get("state")
+    digest = state_hash(state)
+    if (not digest or len(params.getlist("state")) != 1
+            or any(len(params.getlist(name)) > 1 for name in ("code", "error", "iss"))):
+        raise HTTPException(400, "Invalid OAuth callback state")
 
-        if error_description:
-            detail += (
-                f": {error_description}"
-            )
+    # A browser-supplied state is only a lookup key. Resolve the flow from its
+    # persisted transaction and never retry a callback through another client.
+    ordinary = db.get(IsOidcFlow, digest)
+    session = _browser_session(request, db)
+    if ordinary is None:
+        if matches_consumer_transaction(db, session, digest):
+            return complete_consumer_callback(request, tenant_context, db)
+        raise HTTPException(400, "Invalid or expired OAuth callback state")
 
-        raise HTTPException(
-            status_code=401,
-            detail=detail,
-        )
-
-    if (
-        code is None
-        or state is None
-        or oidc_state is None
-        or oidc_nonce is None
-        or oidc_verifier is None
-        or oidc_flow is None
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Incomplete OIDC callback"
-            ),
-        )
-
-    if not hmac.compare_digest(
-        state,
-        oidc_state,
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="OIDC state mismatch",
-        )
+    if oidc_state is None or state_hash(oidc_state) != digest:
+        raise HTTPException(400, "OIDC state mismatch")
+    active_session_id = session.session_id if session is not None and is_session_active(session) else None
+    oidc_flow = claim_transaction(
+        db, ordinary, nonce=oidc_nonce, verifier=oidc_verifier, session_id=active_session_id,
+    )
+    if oidc_flow is None:
+        raise HTTPException(400, "Invalid or expired OIDC transaction")
+    if "error" in params:
+        raise HTTPException(401, "IS authorization was declined")
+    code = params.get("code")
+    if not code or len(code) > 4096:
+        raise HTTPException(400, "Incomplete OIDC callback")
 
     try:
         token_response = (
@@ -263,7 +234,9 @@ def is_callback(
     )
 
     if oidc_flow == "link":
-        if current_user is None:
+        link_session = db.get(UserSession, active_session_id, populate_existing=True, with_for_update=True)
+        if (current_user is None or link_session is None or not is_session_active(link_session)
+                or link_session.user_id != current_user.user_id):
             raise HTTPException(
                 status_code=401,
                 detail=(
@@ -308,16 +281,8 @@ def is_callback(
             detail="Unknown OIDC flow",
         )
 
-    from app.tenancy.governance import consumer_mode
-    if consumer_mode():
-        from app.auth.nexus_oauth import configuration
-        from app.tenancy.nexus import NexusUnavailable
-        try:
-            expected_issuer = configuration().profile.issuer
-        except NexusUnavailable:
-            raise HTTPException(503, "Nexus identity configuration unavailable") from None
-        if issuer != expected_issuer:
-            raise HTTPException(403, "IS identity issuer does not match Nexus")
+    from app.tenancy.governance import tenancy_mode
+    if tenancy_mode() == "enforce":
         if user is None:
             email = userinfo.get("email")
             if not isinstance(email, str) or not email.strip():
@@ -376,8 +341,7 @@ def is_callback(
     return response
 
 def start_is_flow(
-    *,
-    flow: str,
+    db: Session, *, flow: str, session_id: str | None = None,
 ) -> RedirectResponse:
     (
         authorization_url,
@@ -386,6 +350,7 @@ def start_is_flow(
         verifier,
     ) = create_authorization_request()
 
+    start_transaction(db, state=state, nonce=nonce, verifier=verifier, purpose=flow, session_id=session_id)
     response = RedirectResponse(
         authorization_url,
         status_code=302,
@@ -407,12 +372,6 @@ def start_is_flow(
         response,
         key=OIDC_VERIFIER_COOKIE,
         value=verifier,
-    )
-
-    set_transient_cookie(
-        response,
-        key=OIDC_FLOW_COOKIE,
-        value=flow,
     )
 
     return response

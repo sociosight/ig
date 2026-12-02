@@ -17,7 +17,7 @@ from app.tenancy.nexus import ConsumerProfile, NexusDenied, NexusUnavailable, ca
 
 OPERATION = "ig:tenant.access"
 SCOPES = ("nexus:tenants:read", "nexus:membership:self", "nexus:entitlements:read", "nexus:access:evaluate")
-CALLBACK_PATH = "/v2/auth/nexus/callback"
+CALLBACK_PATH = "/v2/auth/is/callback"
 AUTHORIZE_PATH = "/v2/auth/nexus/authorize"
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 

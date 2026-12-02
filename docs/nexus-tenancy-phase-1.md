@@ -6,12 +6,9 @@ migration through the normal release process; this change does not populate it.
 A missing mapping stays missing: lookup helpers never infer canonical identity
 from a local ID. Mapping lookups do not authorize access or replace hostname routing.
 
-`NEXUS_TENANCY_MODE=legacy` is the default and only supported mode. Other values
-raise a configuration error when governance is resolved. Shadow and enforce must
-not be configured yet. The authenticated tenant dependency delegates its existing
-active-membership query to `LegacyTenancyGovernance`; local admin roles, resource
-ownership checks, OIDC admission/JIT membership, and membership write APIs remain
-unchanged. No remote Nexus calls or alternative login flow are implemented.
+Legacy remains the default. The [Consumer integration release](nexus-consumer-integration-release.md)
+documents shadow comparison, enforced authorization, and the production prerequisites.
+Local hostname routing and resource ownership checks still apply in all modes.
 
 Run the read-only report from the repository root, with the intended database
 configured and the migration applied:
@@ -33,15 +30,7 @@ Local constraints establish mapping uniqueness; correctness against Nexus and
 complete membership/entitlement reconciliation still require authoritative Nexus
 data. There is no automatic correction or live identifier rewrite.
 
-Pending Consumer API dependencies: endpoint paths, service authentication,
-membership and entitlement schemas, role ownership, canonical lookup semantics,
-cache/revocation rules, and error behavior. TenantContext will remain unchanged
-until those requirements are known. Nexus failures in future shadow mode must
-leave legacy authorization intact; future enforcement must fail closed according
-to the agreed session/cache policy. Preserve local memberships for rollback.
-
-Sandcastle service access remains a separate acceptance gate. It requires verified
-service identity plus delegated issuer/subject, canonical tenant and entitlement
-checks, then local IG resource authorization. Arbitrary JSON IDs and hostname
-alone must never establish service authorization. No service protocol is invented
-in this phase.
+The mapped human profile uses Nexus self-membership and access decisions. Shadow
+keeps legacy permission and role behavior. Enforce fails closed on unavailable or
+denied Nexus authority and blocks legacy service/editor paths until an approved
+delegation contract is available. Preserve local memberships for rollback.

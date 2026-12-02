@@ -54,5 +54,5 @@ def reconcile_tenancy(db: Session, *, is_issuer: str) -> dict:
         "orphaned_identity_count": sum(row.user_id not in users for row in identities),
         "active_members_without_is_identity": sorted(active_users - linked),
         "legacy_users_without_is_identity": sorted(legacy_users - linked),
-        "nexus_reconciliation": "pending consumer contract and authoritative Nexus export",
+        "nexus_reconciliation": "local only, verify mapping and effective access through IS",
     }

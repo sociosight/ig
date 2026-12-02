@@ -2,10 +2,12 @@ import { authenticatedOptions, isEditorRequest } from "./editorContext";
 
 export class ApiError extends Error {
     status: number;
-    constructor(status: number, message: string) {
+    code?: string;
+    constructor(status: number, message: string, code?: string) {
         super(message);
         this.name = "ApiError";
         this.status = status;
+        this.code = code;
     }
 }
 
@@ -38,10 +40,15 @@ export async function requestJSON<T>(url: string, options: RequestInit = {}): Pr
     }
     if (!response.ok) {
         let detail: string | undefined;
-        try { detail = errorDetail(await response.json()); } catch { /* Do not display HTML error bodies. */ }
+        let code: string | undefined;
+        try {
+            const body = await response.json();
+            detail = errorDetail(body);
+            if (typeof body?.detail?.code === "string") code = body.detail.code;
+        } catch { /* Do not display HTML error bodies. */ }
         throw new ApiError(response.status, response.status === 401
             ? isEditorRequest() ? "Editor access expired or was revoked. Request a new editor launch." : "Your session has expired. Reload this page to sign in."
-            : safeMessage(detail, `IG request failed (${response.status}). Please try again.`));
+            : safeMessage(detail, `IG request failed (${response.status}). Please try again.`), code);
     }
     try { return await response.json() as T; }
     catch { throw new Error("IG returned an unreadable response. Please refresh."); }

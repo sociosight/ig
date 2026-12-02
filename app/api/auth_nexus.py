@@ -8,9 +8,10 @@ from fastapi.responses import RedirectResponse
 from app.auth.dependencies import SESSION_COOKIE_NAME, get_db
 from app.auth.nexus_oauth import AUTHORIZE_PATH, CALLBACK_PATH, assertion_key, configuration, exchange_code
 from app.auth.nexus_store import FLOW_TTL, claim_flow, finish_flow, start_flow
-from app.auth.session import get_session_by_token
+from app.auth.session import get_session_by_token, is_session_active
+from app.db.models import NexusConsumerFlow
 from app.tenancy.dependencies import get_tenant_context
-from app.tenancy.governance import consumer_mode
+from app.tenancy.governance import tenancy_mode
 from app.tenancy.nexus import NexusDenied, NexusUnavailable
 
 router = APIRouter()
@@ -18,7 +19,7 @@ NONCE_COOKIE = "__Secure-ig_nexus_nonce"
 
 
 def _request_context(request, db):
-    if not consumer_mode():
+    if tenancy_mode() == "legacy":
         raise HTTPException(404, "Nexus Consumer unavailable")
     config = configuration()
     if request.url.netloc != urlsplit(config.profile.origin).netloc or (
@@ -50,8 +51,14 @@ def authorize(request: Request, tenant=Depends(get_tenant_context), db=Depends(g
     return response
 
 
-@router.get(CALLBACK_PATH, include_in_schema=False)
-def callback(request: Request, tenant=Depends(get_tenant_context), db=Depends(get_db)):
+def matches_consumer_transaction(db, session, state_digest):
+    if tenancy_mode() == "legacy" or session is None or not is_session_active(session):
+        return False
+    row = db.get(NexusConsumerFlow, session.session_id)
+    return row is not None and row.state_hash == state_digest
+
+
+def complete_consumer_callback(request: Request, tenant, db):
     params = request.query_params
     try:
         config, session_id = _request_context(request, db)

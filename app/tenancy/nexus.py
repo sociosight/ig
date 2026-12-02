@@ -20,7 +20,11 @@ class NexusDenied(RuntimeError):
     pass
 
 
-class NexusInvalidCredential(NexusDenied):
+class NexusReauthorizationRequired(NexusDenied):
+    pass
+
+
+class NexusInvalidCredential(NexusReauthorizationRequired):
     pass
 
 
@@ -202,7 +206,7 @@ class NexusTenantAuthority:
             raise NexusUnavailable("IS session evidence unavailable") from None
         if (evidence is None or evidence.expires_at.tzinfo is None
                 or self.clock() >= evidence.expires_at or not evidence.access_token):
-            raise NexusDenied("Verified IS Consumer credential required")
+            raise NexusReauthorizationRequired("Verified IS Consumer credential required")
         identity = db.get(UserIdentity, evidence.identity_id)
         if identity is None or identity.user_id != session.user_id or identity.issuer != self.profile.issuer:
             raise NexusDenied("Verified IS identity does not match IG session")

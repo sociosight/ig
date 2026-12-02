@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from app.auth.nexus_oauth import OPERATION, configuration
 from app.auth.nexus_store import DatabaseEvidenceStore
-from app.tenancy.governance import consumer_mode
+from app.tenancy.governance import tenancy_mode
 from app.tenancy.nexus import NexusDenied, NexusHTTP, NexusTenantAuthority, TenantAdmission
 
 
@@ -43,7 +43,7 @@ def work_origin(row) -> WorkOrigin | None:
 
 
 def authorize_work(sessions, origin, tenant_id, user_id) -> TenantAdmission | None:
-    enabled = consumer_mode()
+    enabled = tenancy_mode() == "enforce"
     if origin is None and not enabled:
         return None
     if origin is None or not enabled:
@@ -72,6 +72,6 @@ def check_work_authorization():
     check = _current_work_check.get()
     if check is not None:
         return check()
-    if consumer_mode():
+    if tenancy_mode() == "enforce":
         raise NexusDenied("Provider execution requires a Nexus work origin")
     return None

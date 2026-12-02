@@ -66,7 +66,8 @@ class ProviderFixture:
         self.resource_challenges = 0
         self.subject = SUBJECT
         self.patch_claims = {}
-        self.denied = self.outage = self.revoked = False
+        self.denied = self.outage = self.revoked = self.hidden = False
+        self.role = "member"
         self.redirect_query = {}
         self.operations = []
 
@@ -138,14 +139,19 @@ class ProviderFixture:
         actor = {"kind": "human", "issuer": ISSUER, "subject": SUBJECT}
         if method == "GET":
             self.case.assertEqual(url, f"{RESOURCE}/tenants/{TENANT}/membership")
+            if self.hidden:
+                return Response({"code": "resource_not_available"}, 404)
             return Response({"tenantId": TENANT, "actor": actor,
-                             "membership": {"role": "member", "status": "active", "version": 1}})
+                             "membership": {"role": self.role, "status": "active", "version": 1}})
         self.case.assertEqual(url, f"{RESOURCE}/access-decisions")
         self.case.assertEqual(headers["Origin"], ORIGIN)
         self.case.assertEqual(json, {"tenantId": TENANT, "applicationId": APPLICATION, "operation": OPERATION})
         self.operations.append(json["operation"])
         now = utc_now()
-        return Response({"allowed": not self.denied, "code": "access_allowed", "tenantId": TENANT, "actor": actor,
+        if self.denied:
+            return Response({"allowed": False, "code": "access_denied",
+                             "decisionId": "42345678-1234-4234-8234-123456789012"})
+        return Response({"allowed": True, "code": "access_allowed", "tenantId": TENANT, "actor": actor,
                          "caller": {"clientId": CLIENT, "applicationId": APPLICATION, "environment": "staging"},
                          "target": {"applicationId": APPLICATION, "operation": OPERATION}, "membershipVersion": 1,
                          "decisionId": "42345678-1234-4234-8234-123456789012",
@@ -162,7 +168,7 @@ class ConsumerIntegrationTests(MediaJobTestCase):
                                  serialization.NoEncryption()).decode()
         self.encryption_key = Fernet.generate_key().decode()
         self.enterContext(patch.dict("os.environ", {
-            "NEXUS_TENANCY_MODE": "consumer", "IG_NEXUS_ISSUER": ISSUER,
+            "NEXUS_TENANCY_MODE": "enforce", "IG_NEXUS_ISSUER": ISSUER,
             "IG_NEXUS_BFF_ORIGIN": ORIGIN, "IG_NEXUS_ENVIRONMENT": "staging",
             "IG_NEXUS_APPLICATION_ID": APPLICATION, "IG_NEXUS_CLIENT_ID": CLIENT,
             "IG_NEXUS_CANONICAL_TENANT_ID": TENANT, "IG_NEXUS_SESSION_ENCRYPTION_KEYS": self.encryption_key,
@@ -216,14 +222,14 @@ class ConsumerIntegrationTests(MediaJobTestCase):
 
     def test_flow_validates_state_browser_nonce_pkce_and_replay(self):
         state = self.start()
-        self.assertEqual(self.callback("x" * 43).status_code, 403)
+        self.assertEqual(self.callback("x" * 43).status_code, 400)
         headers = {"Cookie": f"ig_session={self.token}; {NONCE_COOKIE}={'x' * 43}"}
         self.assertEqual(self.client.get(ORIGIN + CALLBACK_PATH, headers=headers,
                          params={"state": state, "code": "fixture-code"}).status_code, 403)
         self.exchange_requests.assert_not_called()
         self.assertEqual(self.callback(state).status_code, 303)
         self.assertEqual(self.exchange_requests.call_count, 2)
-        self.assertEqual(self.callback(state).status_code, 403)
+        self.assertEqual(self.callback(state).status_code, 400)
         self.assertEqual(self.exchange_requests.call_count, 2)
         self.assertEqual(self.view().status_code, 200)
         self.assertEqual(self.view().status_code, 200)
@@ -238,7 +244,7 @@ class ConsumerIntegrationTests(MediaJobTestCase):
     def test_substituted_session_subject_and_token_binding_are_denied(self):
         state = self.start()
         self.client.cookies.set("ig_session", self.other_token)
-        self.assertEqual(self.callback(state).status_code, 403)
+        self.assertEqual(self.callback(state).status_code, 400)
         self.exchange_requests.assert_not_called()
         self.client.cookies.set("ig_session", self.token)
         self.provider.subject = "unexpected-is-subject"
@@ -270,7 +276,7 @@ class ConsumerIntegrationTests(MediaJobTestCase):
             self.assertNotEqual(db.get(NexusConsumerGrant, self.session_id).grant_id, old_id)
         state = self.start()
         self.assertEqual(self.client.post(ORIGIN + "/v2/auth/logout").status_code, 200)
-        self.assertEqual(self.callback(state).status_code, 403)
+        self.assertEqual(self.callback(state).status_code, 400)
         with self.sessions() as db:
             self.assertIsNone(db.get(NexusConsumerGrant, self.session_id))
             self.assertIsNone(db.get(NexusConsumerFlow, self.session_id))
@@ -291,7 +297,9 @@ class ConsumerIntegrationTests(MediaJobTestCase):
                 finish_flow(db, self.session_id, "tenant-one", config, flow, "synthetic", utc_now() + timedelta(seconds=30))
 
     def test_protected_routes_fail_closed_and_enforce_local_owners(self):
-        self.assertEqual(self.view().status_code, 403)  # A legacy member alone is insufficient.
+        access = self.view()
+        self.assertEqual(access.status_code, 403)  # A legacy member alone is insufficient.
+        self.assertEqual(access.json()["detail"]["code"], "NEXUS_REAUTHORIZATION_REQUIRED")
         self.assertEqual(self.client.post(ORIGIN + AUTHORIZE_PATH, headers={"Origin": "https://other.test"}).status_code, 403)
         self.client.cookies.set("ig_session", self.legacy_token)
         self.assertEqual(self.client.post(ORIGIN + AUTHORIZE_PATH, headers={"Origin": ORIGIN}).status_code, 403)
@@ -438,3 +446,86 @@ class ConsumerIntegrationTests(MediaJobTestCase):
             self.assertEqual(discard.call_args.args[0], "local://upload-denied")
         with self.sessions() as db:
             self.assertIsNone(db.scalar(select(Artifact).where(Artifact.storage_uri == "local://upload-denied")))
+
+
+    def test_shared_callback_resolves_both_pending_flows_from_server_records(self):
+        from secrets import token_urlsafe
+
+        ordinary_state, ordinary_nonce, ordinary_verifier = token_urlsafe(32), token_urlsafe(32), token_urlsafe(64)
+        with patch("app.api.auth_is.create_authorization_request", return_value=(
+            ISSUER + "/oauth2/authorize", ordinary_state, ordinary_nonce, ordinary_verifier,
+        )):
+            login = self.client.get(ORIGIN + "/v2/auth/is/login", follow_redirects=False)
+            self.assertEqual(login.status_code, 302)
+        consumer_state = self.start()
+        with patch("app.api.auth_is.exchange_authorization_code", side_effect=ValueError("synthetic")) as exchange:
+            wrong_browser = self.client.get(ORIGIN + CALLBACK_PATH,
+                params={"state": consumer_state, "code": "consumer-code", "flow": "login"},
+                headers={"Cookie": f"ig_session={self.token}; ig_oidc_state={ordinary_state}"})
+            self.assertEqual(wrong_browser.status_code, 403)
+            exchange.assert_not_called()
+            self.exchange_requests.assert_not_called()
+
+            ordinary = self.client.get(ORIGIN + CALLBACK_PATH,
+                params={"state": ordinary_state, "code": "ordinary-code", "flow": "consumer"})
+            self.assertEqual(ordinary.status_code, 401)
+            exchange.assert_called_once_with(code="ordinary-code", code_verifier=ordinary_verifier)
+            self.exchange_requests.assert_not_called()
+            self.assertEqual(self.callback(ordinary_state).status_code, 400)
+
+            consumer = self.client.get(ORIGIN + CALLBACK_PATH,
+                params={"state": consumer_state, "code": "consumer-code", "flow": "link"}, follow_redirects=False)
+            self.assertEqual(consumer.status_code, 303)
+            exchange.assert_called_once()
+            self.assertEqual(self.exchange_requests.call_count, 2)
+
+    def test_shadow_compares_without_changing_access_or_provider_admin_role(self):
+        from app.db.models import TenantMembership
+
+        with patch.dict("os.environ", {"NEXUS_TENANCY_MODE": "shadow"}):
+            self.provide_grant()
+            self.provider.role = "owner"
+            with self.assertLogs("app.tenancy.governance", level="INFO") as observations:
+                self.assertEqual(self.view().json()["membership"]["role"], "member")
+                self.assertEqual(self.view("/v2/tenant/providers").status_code, 403)
+                self.provider.denied = True
+                self.assertEqual(self.view().status_code, 200)
+                self.provider.denied, self.provider.outage = False, True
+                self.assertEqual(self.view().status_code, 200)
+            messages = " ".join(observations.output)
+            self.assertIn("legacy=allow nexus=allow role_match=False", messages)
+            self.assertIn("legacy=allow nexus=deny", messages)
+            self.assertIn("legacy=allow nexus=unavailable", messages)
+            self.provider.outage = False
+            with self.sessions() as db, db.begin():
+                db.delete(db.get(TenantMembership, ("tenant-one", "user-one")))
+            with self.assertLogs("app.tenancy.governance", level="INFO") as denied:
+                self.assertEqual(self.view().status_code, 403)
+            self.assertIn("legacy=deny nexus=allow", " ".join(denied.output))
+        self.assertEqual(self.view("/v2/tenant/providers").status_code, 200)
+        self.assertEqual(self.view().json()["membership"]["role"], "admin")
+        self.assertTrue(self.view().json()["nexus_consumer"])
+
+    def test_missing_effective_context_or_invalid_mapping_denies_in_enforce(self):
+        self.provide_grant()
+        self.provider.hidden = True  # IS has one 404 for invisible/inactive/revoked/unentitled context.
+        self.assertEqual(self.view().status_code, 403)
+        self.provider.hidden = False
+        with self.sessions() as db, db.begin():
+            db.get(Tenant, "tenant-one").nexus_tenant_id = None
+        self.assertEqual(self.view().status_code, 403)
+        with self.sessions() as db, db.begin():
+            db.get(Tenant, "tenant-one").status = "inactive"
+        self.assertEqual(self.view().status_code, 404)
+
+    def test_enforce_fails_closed_for_legacy_service_and_editor_delegation(self):
+        from fastapi import HTTPException
+        from app.editor import resolve_binding
+
+        response = self.client.get(ORIGIN + "/v2/media/capabilities",
+                                   headers={"Authorization": "Bearer synthetic"})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["detail"]["code"], "NEXUS_DELEGATION_UNAVAILABLE")
+        with self.sessions() as db, self.assertRaises(HTTPException) as result:
+            resolve_binding(db, None)
+        self.assertEqual(result.exception.detail["code"], "NEXUS_DELEGATION_UNAVAILABLE")

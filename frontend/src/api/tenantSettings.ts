@@ -6,6 +6,7 @@ export interface TenantInfo {
     name: string;
     status: string;
     membership: { role: string; status: string };
+    nexus_consumer?: boolean;
 }
 export interface RetentionPolicy {
     generated_artifact_retention_enabled: boolean;

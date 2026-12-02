@@ -64,7 +64,9 @@ async def framing_policy(request, call_next):
         response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
         response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
-    if request.url.path.startswith(("/v2/editor/", "/v2/auth/nexus/", "/v2/user/storage", "/v2/tenant/settings/storage")) or request.headers.get("x-ig-editor-token"):
+    if request.url.path.startswith((
+        "/v2/editor/", "/v2/auth/is/", "/v2/auth/nexus/", "/v2/user/storage", "/v2/tenant/settings/storage",
+    )) or request.headers.get("x-ig-editor-token"):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -147,6 +149,7 @@ def tenant_info(
         "slug": context.tenant.slug,
         "name": context.tenant.name,
         "status": context.tenant.status,
+        **({"nexus_consumer": True} if context.work_origin else {}),
         "membership": {
             "role": context.membership.role,
             "status": context.membership.status,
