@@ -2,6 +2,7 @@
   "ready": false,
   "applicationKey": "ig",
   "applicationId": null,
+  "primeTenantId": null,
   "environment": "production",
   "issuer": "https://auth.castleworld.app/api/auth",
   "resource": "https://auth.castleworld.app/api/nexus/v1",
@@ -19,6 +20,14 @@
   "grantType": "authorization_code",
   "pkce": "S256",
   "dpop": true,
+  "dpopProfile": {
+    "algorithm": "ES256",
+    "curve": "P-256",
+    "keyScope": "per_grant",
+    "authorizationCodeBinding": "dpop_jkt",
+    "resourceProofClaims": ["htm", "htu", "iat", "jti", "ath"],
+    "nonce": "required_when_challenged"
+  },
   "explicitConsent": true,
   "resourceTokenMaxLifetimeSeconds": 300,
   "initialEnabled": false,
