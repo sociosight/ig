@@ -8,7 +8,10 @@ from urllib.parse import urlsplit
 from app.auth.nexus_oauth import OPERATION, configuration
 from app.auth.nexus_store import DatabaseEvidenceStore
 from app.tenancy.governance import tenancy_mode
-from app.tenancy.nexus import NexusDenied, NexusHTTP, NexusTenantAuthority, TenantAdmission
+from app.tenancy.nexus import (
+    NexusDenied, NexusHTTP, NexusReauthorizationRequired, NexusTenantAuthority, NexusUnavailable, TenantAdmission,
+)
+from app.tenancy.nexus_diagnostics import authorization_trace, event
 
 
 @dataclass(frozen=True)
@@ -23,13 +26,43 @@ def authority(db, tenant_id, *, config=None):
 
 
 def authorize_request(db, request, session_token, tenant_id, user_id):
-    config = configuration()
+    with authorization_trace(request) as trace:
+        try:
+            admission = _authorize_request(db, request, session_token, tenant_id, user_id, trace)
+        except NexusReauthorizationRequired:
+            trace.finish("reauthorization_required")
+            raise
+        except NexusDenied:
+            trace.finish("deny")
+            raise
+        except NexusUnavailable:
+            trace.finish("unavailable")
+            raise
+        except Exception:
+            trace.finish("error")
+            raise
+        trace.finish("allow")
+        return admission
+
+
+def _authorize_request(db, request, session_token, tenant_id, user_id, trace):
+    try:
+        config = configuration()
+    except NexusUnavailable:
+        event("consumer_profile", "profile_unavailable", outcome="reject")
+        raise
+    trace.classification = config.profile.environment
+    event("consumer_profile", "profile_loaded")
     if request.url.netloc != urlsplit(config.profile.origin).netloc:
+        event("request_origin", "origin_mismatch", outcome="reject")
         raise NexusDenied("Nexus Origin does not match this tenant surface")
+    event("request_origin", "origin_match")
     admission = authority(db, tenant_id, config=config).authorize(db, session_token, tenant_id, OPERATION)
     if admission.user_id != user_id or not admission.session_id:
+        event("request_fence", "request_user_or_session_mismatch", outcome="reject")
         raise NexusDenied("IG session does not match the request user")
     admission.require_current()
+    event("request_fence", "request_admission_current")
     return admission
 
 

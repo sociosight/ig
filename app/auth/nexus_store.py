@@ -21,6 +21,7 @@ from app.auth.session import is_session_active
 from app.core.time import as_utc, utc_now
 from app.db.models import IsOidcFlow, NexusConsumerFlow, NexusConsumerGrant, Tenant, UserIdentity, UserSession
 from app.tenancy.nexus import NexusDenied, NexusUnavailable, ResourceNonce, SessionEvidence
+from app.tenancy.nexus_diagnostics import correlate_grant, event
 
 FLOW_TTL = timedelta(minutes=10)
 
@@ -30,10 +31,26 @@ def _session_context(db, session_id, tenant_id, config, *, lock=False):
     session = db.scalar((statement.with_for_update() if lock else statement).execution_options(populate_existing=True))
     identity = db.get(UserIdentity, session.oidc_identity_id, populate_existing=True) if session and session.oidc_identity_id else None
     tenant = db.get(Tenant, tenant_id, populate_existing=True)
-    if (not session or not is_session_active(session) or not identity or identity.user_id != session.user_id
-            or identity.issuer != config.profile.issuer or not tenant or tenant.status != "active"
-            or tenant.nexus_tenant_id != config.tenant_id):
+    if not session or not is_session_active(session):
+        stage, reason = "grant_session_binding", "grant_session_inactive"
+    elif not identity:
+        stage, reason = "local_identity", "oidc_identity_missing"
+    elif identity.user_id != session.user_id:
+        stage, reason = "local_identity", "oidc_identity_user_mismatch"
+    elif identity.issuer != config.profile.issuer:
+        stage, reason = "local_identity", "oidc_identity_issuer_mismatch"
+    elif not tenant or tenant.status != "active":
+        stage, reason = "tenant_mapping", "local_tenant_inactive"
+    elif tenant.nexus_tenant_id != config.tenant_id:
+        stage = "tenant_mapping"
+        reason = "canonical_mapping_missing" if tenant.nexus_tenant_id is None else "canonical_mapping_profile_mismatch"
+    else:
+        stage = reason = None
+    if reason:
+        event(stage, reason, outcome="reject")
         raise NexusDenied("A current IG OIDC session and mapped Nexus tenant are required")
+    event("local_identity", "oidc_identity_bound")
+    event("tenant_mapping", "canonical_mapping_matches_profile")
     binding = [config.binding, session.session_id, session.user_id, identity.identity_id,
                identity.issuer, identity.subject, tenant.tenant_id, tenant.nexus_tenant_id]
     return session, identity, binding
@@ -132,35 +149,68 @@ class DatabaseEvidenceStore:
     def get(self, session_id):
         _, identity, binding = _session_context(self.db, session_id, self.tenant_id, self.config)
         grant = self.db.get(NexusConsumerGrant, session_id, populate_existing=True)
-        if not grant or grant.expires_at <= utc_now():
+        if not grant:
+            event("consumer_grant", "grant_missing", outcome="reject")
             return None
         grant_id = grant.grant_id
-        envelope = _decrypt(grant.ciphertext, binding, "grant", grant_id)
-        nonce = (_decrypt(grant.nonce_ciphertext, binding, "nonce", grant_id)["value"]
-                 if grant.nonce_ciphertext else None)
-        token = envelope["token"]
+        correlate_grant(grant_id)
+        now = utc_now()
+        remaining_ms = round((grant.expires_at - now).total_seconds() * 1000, 1)
+        if grant.expires_at <= now:
+            event("consumer_grant", "grant_expired", outcome="reject", grant_remaining_ms=remaining_ms)
+            return None
+        event("consumer_grant", "grant_live", grant_remaining_ms=remaining_ms)
+        purpose = "grant"
+        try:
+            envelope = _decrypt(grant.ciphertext, binding, purpose, grant_id)
+            purpose = "nonce"
+            nonce = (_decrypt(grant.nonce_ciphertext, binding, purpose, grant_id)["value"]
+                     if grant.nonce_ciphertext else None)
+            purpose = "grant"
+            token = envelope["token"]
+            key = load_p256_pem(envelope["key"])
+        except NexusDenied:
+            event("grant_custody", "custody_binding_mismatch", outcome="reject", purpose=purpose)
+            raise
+        except Exception:
+            event("grant_custody", "custody_unavailable", outcome="reject", purpose=purpose)
+            raise
+        event("grant_custody", "custody_loaded", has_cached_nonce=bool(nonce))
         return SessionEvidence(identity.identity_id, grant.expires_at, token,
-                               partial(dpop_proof, load_p256_pem(envelope["key"]), access_token=token),
+                               partial(dpop_proof, key, access_token=token),
                                grant_id, ResourceNonce(nonce, partial(self._save_nonce, session_id, binding, grant_id)))
 
     def _save_nonce(self, session_id, binding, grant_id, nonce):
-        self.db.execute(update(NexusConsumerGrant).where(
+        result = self.db.execute(update(NexusConsumerGrant).where(
             NexusConsumerGrant.session_id == session_id, NexusConsumerGrant.grant_id == grant_id,
             NexusConsumerGrant.expires_at > utc_now(),
         ).values(nonce_ciphertext=_encrypt(binding, "nonce", grant_id, value=nonce)))
         self.db.commit()
+        event("resource_nonce", "nonce_saved" if result.rowcount else "nonce_save_skipped")
 
     def is_current(self, session_id, evidence):
         grant = self.db.get(NexusConsumerGrant, session_id, populate_existing=True)
-        if not grant or grant.grant_id != evidence.grant_id or grant.expires_at <= utc_now():
+        if not grant:
+            event("grant_fence", "grant_removed", outcome="reject")
+            return False
+        if grant.grant_id != evidence.grant_id:
+            event("grant_fence", "grant_replaced", outcome="reject")
+            return False
+        if grant.expires_at <= utc_now():
+            event("grant_fence", "grant_expired_during_check", outcome="reject")
             return False
         tenant = self.db.get(Tenant, self.tenant_id, populate_existing=True)
-        return bool(tenant and tenant.status == "active" and tenant.nexus_tenant_id == self.config.tenant_id)
+        if not (tenant and tenant.status == "active" and tenant.nexus_tenant_id == self.config.tenant_id):
+            event("grant_fence", "grant_tenant_changed", outcome="reject")
+            return False
+        event("grant_fence", "grant_current")
+        return True
 
     def invalidate(self, session_id, evidence):
-        self.db.execute(delete(NexusConsumerGrant).where(
+        result = self.db.execute(delete(NexusConsumerGrant).where(
             NexusConsumerGrant.session_id == session_id, NexusConsumerGrant.grant_id == evidence.grant_id))
         self.db.commit()
+        event("consumer_grant", "invalid_grant_removed" if result.rowcount else "grant_invalidation_skipped")
 
 
 def purge_expired(db):

@@ -70,6 +70,8 @@ class ProviderFixture:
         self.role = "member"
         self.redirect_query = {}
         self.operations = []
+        self.membership_overrides = {}
+        self.decision_overrides = {}
 
     def verify(self, proof, method, url, token=None, expected_nonce=None):
         header = jwt.get_unverified_header(proof)
@@ -142,7 +144,8 @@ class ProviderFixture:
             if self.hidden:
                 return Response({"code": "resource_not_available"}, 404)
             return Response({"tenantId": TENANT, "actor": actor,
-                             "membership": {"role": self.role, "status": "active", "version": 1}})
+                             "membership": {"role": self.role, "status": "active", "version": 1},
+                             **self.membership_overrides})
         self.case.assertEqual(url, f"{RESOURCE}/access-decisions")
         self.case.assertEqual(headers["Origin"], ORIGIN)
         self.case.assertEqual(json, {"tenantId": TENANT, "applicationId": APPLICATION, "operation": OPERATION})
@@ -155,7 +158,8 @@ class ProviderFixture:
                          "caller": {"clientId": CLIENT, "applicationId": APPLICATION, "environment": "staging"},
                          "target": {"applicationId": APPLICATION, "operation": OPERATION}, "membershipVersion": 1,
                          "decisionId": "42345678-1234-4234-8234-123456789012",
-                         "evaluatedAt": now.isoformat(), "validUntil": (now + timedelta(seconds=5)).isoformat()})
+                         "evaluatedAt": now.isoformat(), "validUntil": (now + timedelta(seconds=5)).isoformat(),
+                         **self.decision_overrides})
 
 
 class ConsumerIntegrationTests(MediaJobTestCase):
@@ -191,7 +195,7 @@ class ConsumerIntegrationTests(MediaJobTestCase):
         http = self.enterContext(patch("app.auth.nexus_oauth.requests.Session")).return_value.__enter__.return_value
         http.post.side_effect, http.get.side_effect = self.provider.post, self.provider.get
         self.exchange_requests = http.post
-        self.enterContext(patch("app.tenancy.nexus.requests.request", side_effect=self.provider.resource))
+        self.resource_requests = self.enterContext(patch("app.tenancy.nexus.requests.request", side_effect=self.provider.resource))
         self.enterContext(patch("app.jobs.worker.SessionLocal", self.sessions))
         self.enterContext(patch("app.api.auth.SessionLocal", self.sessions))
         self.enterContext(patch("app.artifacts.service.SessionLocal", self.sessions))
@@ -219,6 +223,110 @@ class ConsumerIntegrationTests(MediaJobTestCase):
 
     def view(self, path="/v2/tenant"):
         return self.client.get(ORIGIN + path)
+
+    def logged_view(self, path="/v2/tenant"):
+        with self.assertLogs("app.tenancy.nexus_diagnostics", level="INFO") as captured:
+            response = self.view(path)
+        events = []
+        for record in captured.records:
+            name, data = record.getMessage().split(" ", 1)
+            events.append((name, json.loads(data)))
+        self.assertEqual(len({data["request_id"] for _, data in events}), 1)
+        self.assertEqual(events[-1][0], "nexus.authorization.result")
+        return response, [data for _, data in events]
+
+    def test_request_diagnostics_correlate_routes_and_nonce_attempts_without_credentials(self):
+        self.provide_grant()
+        request_ids, grant_refs = set(), set()
+        for path, route in (("/v2/tenant", "/v2/tenant"), ("/v2/jobs", "/jobs"),
+                            ("/v2/media/capabilities", "/media/capabilities")):
+            response, events = self.logged_view(path)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(events[-1]["reason_code"], "authorized")
+            self.assertEqual(events[-1]["consumer_environment"], "staging")
+            self.assertEqual(events[-1]["route"], route)
+            request_ids.add(events[-1]["request_id"])
+            grant_refs.add(events[-1]["grant_ref"])
+            statuses = [(e["stage"], e["attempt"], e["http_status"]) for e in events
+                        if e["reason_code"] == "upstream_http_status"]
+            expected = [("membership_http", 1, 401), ("membership_http", 2, 200)] if path == "/v2/tenant" else [
+                ("membership_http", 1, 200)]
+            self.assertEqual(statuses, expected + [("access_decision_http", 1, 200)])
+            if path == "/v2/tenant":
+                self.assertIn("dpop_nonce_retry", [e["reason_code"] for e in events])
+                self.assertIn("nonce_saved", [e["reason_code"] for e in events])
+            logs = json.dumps(events)
+            for secret in (self.token, self.session_id, self.encryption_key, self.provider.nonce, SUBJECT,
+                           *self.provider.tokens, self.resource_requests.call_args.kwargs["headers"]["DPoP"]):
+                self.assertNotIn(secret, logs)
+        self.assertEqual(len(request_ids), 3)
+        self.assertEqual(len(grant_refs - {None}), 1)
+
+    def test_request_diagnostics_distinguish_upstream_and_local_denials(self):
+        missing, events = self.logged_view()
+        self.assertEqual(missing.json()["detail"]["code"], "NEXUS_REAUTHORIZATION_REQUIRED")
+        self.assertEqual(events[-1]["reason_code"], "grant_missing")
+        self.provide_grant()
+        self.provider.hidden = True
+        response, events = self.logged_view()
+        self.assertEqual(response.json(), {"detail": {"code": "NEXUS_ACCESS_DENIED"}})
+        self.assertEqual((events[-1]["stage"], events[-1]["reason_code"]), ("membership_http", "upstream_http_denied"))
+        self.assertFalse(any(e["stage"] == "access_decision_http" for e in events))
+        self.provider.hidden = False
+        self.provider.denied = True
+        response, events = self.logged_view()
+        self.assertEqual(response.json(), {"detail": {"code": "NEXUS_ACCESS_DENIED"}})
+        self.assertEqual(events[-1]["reason_code"], "decision_denied")
+        self.provider.denied = False
+
+        self.provider.membership_overrides = {"membership": {"status": "active", "role": "owner", "version": True}}
+        response, events = self.logged_view()
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(events[-1]["reason_code"], "membership_version_invalid")
+        self.provider.membership_overrides = {}
+
+        now = utc_now()
+        for overrides, reason in [
+            ({"caller": {"clientId": CLIENT, "applicationId": APPLICATION, "environment": "production"}},
+             "decision_caller_environment_mismatch"),
+            ({"membershipVersion": 2}, "decision_membership_version_mismatch"),
+            ({"evaluatedAt": "not-a-timestamp"}, "decision_timestamp_invalid"),
+            ({"evaluatedAt": (now + timedelta(seconds=30)).isoformat()}, "decision_evaluated_in_future"),
+            ({"evaluatedAt": (now - timedelta(seconds=30)).isoformat(), "validUntil": now.isoformat()},
+             "decision_deadline_expired"),
+            ({"validUntil": (now + timedelta(seconds=60)).isoformat()}, "decision_window_exceeds_five_seconds"),
+        ]:
+            with self.subTest(reason=reason):
+                self.provider.decision_overrides = overrides
+                response, events = self.logged_view()
+                self.assertEqual(response.json(), {"detail": {"code": "NEXUS_ACCESS_DENIED"}})
+                self.assertEqual(events[-1]["reason_code"], reason)
+                if reason == "decision_caller_environment_mismatch":
+                    self.assertEqual(events[-2]["caller_environment"], "production")
+                if reason == "decision_evaluated_in_future":
+                    self.assertLess(events[-2]["decision_age_ms"], 0)
+
+    def test_request_diagnostics_expose_nonce_exhaustion_and_concurrent_grant_replacement(self):
+        self.provide_grant()
+        nonce = "unpersisted-nonce"
+        self.resource_requests.side_effect = [Response({}, 401, {"DPoP-Nonce": nonce}) for _ in range(2)]
+        response, events = self.logged_view()
+        self.assertEqual(response.json(), {"detail": {"code": "NEXUS_ACCESS_DENIED"}})
+        self.assertEqual(events[-1]["reason_code"], "dpop_nonce_retry_exhausted")
+        self.assertNotIn(nonce, json.dumps(events))
+
+        def replace_grant_on_decision(method, *args, **kwargs):
+            response = self.provider.resource(method, *args, **kwargs)
+            if method == "POST":
+                with self.sessions() as db, db.begin():
+                    db.get(NexusConsumerGrant, self.session_id).grant_id = str(uuid4())
+            return response
+
+        self.resource_requests.side_effect = replace_grant_on_decision
+        response, events = self.logged_view()
+        self.assertEqual(response.json(), {"detail": {"code": "NEXUS_ACCESS_DENIED"}})
+        self.assertIn("decision_time_valid", [e["reason_code"] for e in events])
+        self.assertEqual(events[-1]["reason_code"], "grant_replaced")
 
     def test_flow_validates_state_browser_nonce_pkce_and_replay(self):
         state = self.start()

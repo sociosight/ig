@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from dataclasses import replace
@@ -14,6 +15,7 @@ with patch.dict(os.environ, {"DATABASE_URL": "sqlite://"}):
         ConsumerProfile, NexusDenied, NexusHTTP, NexusTenantAuthority, NexusUnavailable,
         SessionEvidence,
     )
+    from app.tenancy.nexus_diagnostics import authorization_trace
 
 PRIME = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
@@ -130,6 +132,19 @@ class AuthorityTests(unittest.TestCase):
         self.transport.call.side_effect = call
         with self.assertRaises(NexusDenied):
             self.authority.authorize(self.db, self.token, "old-prime", OPERATION)
+
+    def test_decision_expiring_during_post_request_fences_is_logged(self):
+        self.responses(validUntil=(self.now + timedelta(seconds=5)).isoformat())
+        self.authority.clock = Mock(side_effect=[self.now, self.now, self.now + timedelta(seconds=5)])
+        with (authorization_trace(None) as trace,
+              self.assertLogs("app.tenancy.nexus_diagnostics", level="INFO") as captured):
+            with self.assertRaises(NexusDenied):
+                self.authority.authorize(self.db, self.token, "old-prime", OPERATION)
+            trace.finish("deny")
+        result = json.loads(captured.records[-1].getMessage().split(" ", 1)[1])
+        self.assertEqual(result["reason_code"], "deadline_expired_during_fence")
+        self.assertEqual(result["deadline_source"], "decision")
+        self.assertEqual(result["remaining_ms"], 0)
 
     @patch("app.tenancy.nexus.requests.request")
     def test_http_nonce_retry_uses_pinned_audience_and_sanitizes_errors(self, request):
