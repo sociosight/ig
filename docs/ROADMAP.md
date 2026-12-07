@@ -1,6 +1,6 @@
 # IG roadmap
 
-Last updated: 2026-12-04
+Last updated: 2026-12-07
 
 This is the living milestone and acceptance register for IG (AI Media Generation Control Plane). Update it when a milestone is planned, implemented, validated, released, deferred or superseded. Keep historical acceptance evidence distinct from plans and code-only completion. Detailed contracts and runbooks remain in their respective documents.
 
@@ -23,6 +23,8 @@ This is the living milestone and acceptance register for IG (AI Media Generation
 | IG-NEXUS#0001B–D | Consumer contract, OAuth integration, governance and provisioning | Implemented; live interactive path validated | Preserve the existing contracts and provisioning runbooks. |
 | IG-NEXUS#0002 / #0002A | Live centralized tenancy and credential-safe diagnostics | PASS — interactive Preview reference | Record live negative/revocation drills and worker coverage separately. |
 | IG-NEXUS#0003 | Automatic Consumer session continuation | Next — depends on IS renewal contract | IS to establish generic, secure renewal; IG to integrate server-side renewal without interrupting work. |
+| IG#0017 | Wan 3.0 duration investigation | Next after Nexus renewal; investigation only | Trace requested duration through UI, selection, job, worker, provider usage and actual MP4. Verify account quota separately; no paid probes without approval. |
+| IG#0018 | BytePlus ModelArk Seedance adapter | Next after Wan investigation | Implement Seedance 2.5 via shared video contracts; verify exact model activation and capabilities, then hosted acceptance. |
 | TBD | Delegated service and embedded editor authorization | Pending IS delegation/actor-evidence contract | Preserve recipient, actor, tenant, operation and resource authorization; existing unsupported paths fail closed in enforce. |
 | IG-DEPLOY#0001 | Permanent Preview/Production separation | Preview operational; Production deferred | Provision `ig.castleworld.app` with separate client/key/DB/storage; consider a fresh Production DB while preserving old data for rollback. Verify queue isolation and migrations before release. |
 | TBD | Legacy tenancy retirement | Deferred | Only after accepted browser, worker, service/editor and revocation paths; preserve local resource IDs and application-specific permissions. |
@@ -63,9 +65,19 @@ Historical IDs are retained. Implemented means present in code/docs or reported 
 | IG#0013 | Reusable queue/storage infrastructure | ig-queue and ig-storage present per package architecture documentation; verify both backend paths for changes. |
 | IG#0014 | Ordered media workflow contracts and coordinator | Implemented per current package architecture documentation; hosted workflow acceptance under Nexus remains pending. |
 | IG#0015 | Speech/voice generation | OpenAI speech adapter documented in current README; additional providers/voice capabilities and hosted acceptance pending verification. |
-| IG#0016 | Kling video adapter | Candidate/backlog; verify model capabilities and provider contract before implementation. |
+| IG#0016 | Kling video adapter | Implemented in Preview source (Kling registered in video provider registry); live generation acceptance not verified. |
+| IG#0017 | Wan 3.0 duration investigation | Planned after Nexus renewal. Reported inability to generate beyond 2 seconds; official API and existing catalog support 2–30 seconds without video input. Root cause unverified. |
+| IG#0018 | Seedance video adapter | Planned. BytePlus ModelArk Dreamina Seedance 2.5 first; verify exact model IDs, mode constraints, region/activation and safe artifact transport. |
 | TBD | Deterministic soundtrack/audio composition | Design/investigation backlog; non-generative trim, fades, gain, mix/duck, mux, immutable output and selective revisions; validate execution environment before implementation. |
 | TBD | Generic provider configuration UI | Deferred; retain shared backend configuration rules with provider-specific form extensions as needed. |
+
+## IG#0017–0018 — video provider follow-up (2026-12-07)
+
+Sequence after Nexus refresh acceptance: investigate and correct Wan duration, then implement Seedance using the existing provider-neutral async video path. Read-only diagnosis and public API research may proceed in parallel; do not mix changes into the Nexus renewal branch.
+
+- Wan: trace selected duration, capability catalog, frontend request, persisted job selection, resolved worker request, provider parameters, provider output usage and inspected MP4 duration. Check model/region/workspace, actual account quota, and sanitized provider error codes. No documented 2-second free-tier per-request cap; Singapore free quota is 30 combined input/output seconds per official pricing. Do not assume quota is the cause. No automatic paid retry or provider submission without explicit operator approval.
+- Seedance: target official international BytePlus ModelArk API, initial Dreamina Seedance 2.5 text-to-video and first-frame image-to-video, MP4, native audio toggle where supported, exact documented controls. Prefer shared ig-core catalog/adapter contracts, ig-queue delivery and IG artifact ingestion. Add tenant-specific credentials and model selection; reuse existing UI/config services. Expand references, last-frame, editing and extension only after the basic path is accepted. Verify portrait/reference asset restrictions; do not publish private artifacts to bypass provider requirements. Preserve submitted task identity, bounded download, safe output host validation, and ambiguous-submission fencing. Validate mock contracts and installed wheels before hosted smoke tests.
+- Official sources checked 2026-12-07: [Wan API](https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference/), [Wan pricing](https://www.alibabacloud.com/help/en/model-studio/model-pricing), [ModelArk create video task](https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api), [ModelArk retrieve video task](https://docs.byteplus.com/en/docs/modelark/get-video-generation-task-api). Actual tenant/account activation and paid generation have not been verified.
 
 ## Architectural and release rules
 
