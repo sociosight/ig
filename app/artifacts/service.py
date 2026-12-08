@@ -36,7 +36,7 @@ def persist_media_result(
         size_bytes=len(payload.data),
         metadata={**payload.metadata, "provider": provider, "model": model,
                   **{key: value for key, value in (media_properties or {}).items()
-                     if key in {"sample_rate", "codec", "container"}}},
+                     if key in {"sample_rate", "codec", "container", "pixel_format"}}},
         provenance=ArtifactProvenance.GENERATED, media_properties=media_properties,
     )
     record_generation(db, artifact, inputs=inputs, job_id=job_id, execution_id=execution_id)

@@ -64,6 +64,7 @@ export function sharedControls(models: MediaModel[]): GenerationCapabilities | n
     if (duration && duration.min > duration.max) return null;
     return { ...first, count, duration_seconds: duration, audio: controls.every(c => c.audio),
         native_audio_required: controls.every(c => c.native_audio_required),
+        first_frame_aspect_from_source: controls.every(c => c.first_frame_aspect_from_source),
         aspect_ratios: common("aspect_ratios"), resolutions: common("resolutions"),
         quality_profiles: common("quality_profiles"), styles: common("styles"), layout_types: common("layout_types") };
 }
@@ -93,11 +94,23 @@ export function resolveLabForm(capabilities: MediaCapabilities, form: LabForm) {
     const models = provider?.models.filter(model => model.available && model.usable !== false && model.enabled !== false && model.supported_interface_levels.includes(form.mode)
         && model.selectable_in.includes(form.mode) && model.capabilities.text_to_media && model.capabilities.layout_types.includes("single")) ?? [];
     const selectedModel = rules.explicit_model_selection ? models.find(model => model.id === form.model) : undefined;
-    // Auto never predicts IG routing: show only controls shared by eligible models.
-    const controls = sharedControls(selectedModel ? [selectedModel] : provider ? models : media ? eligibleModels(media, form.mode) : []);
-    const referenceModels = selectedModel ? [selectedModel] : provider ? models.filter(model => model.id === provider.default_model) : media ? eligibleModels(media, form.mode) : [];
+    const available = media ? eligibleModels(media, form.mode) : [];
+    const declaredDefault = media?.automatic_model;
+    const automatic = !provider && declaredDefault ? media?.providers
+        .find(item => item.id === declaredDefault.provider)?.models.find(item => item.id === declaredDefault.model && available.includes(item)) : undefined;
+    const providerDefault = models.find(model => model.id === provider?.default_model
+        && (model.automatic_selection !== false || provider?.default_model_is_explicit));
+    const preferred = selectedModel ?? (media?.id === "video" ? (providerDefault ?? automatic) : undefined);
+    const fallbackModels = media?.id === "video" ? available.filter(model => model.automatic_selection !== false) : available;
+    const controls = sharedControls(preferred ? [preferred] : provider ? models : fallbackModels);
+    const referenceModels = preferred ? [preferred] : provider ? models.filter(model => model.id === provider.default_model) : fallbackModels;
     const referenceSlots = sharedReferenceSlots(referenceModels.map(model => model.technical?.reference_inputs ?? []));
-    const validDefault = !provider || !!(provider.default_model_available && models.some(model => model.id === provider.default_model));
+    const validDefault = !provider || !!(provider.default_model_available && providerDefault);
+    const sourceAspect = media?.id === "video" && !!controls?.first_frame_aspect_from_source && videoOperation(form.references) === "image_to_video";
+    const videoControlError = media?.id !== "video" ? null :
+        form.resolution && !controls?.resolutions.includes(form.resolution) ? "Choose a resolution supported by the selected model." :
+        !sourceAspect && form.aspect && !controls?.aspect_ratios.includes(form.aspect) ? "Choose an aspect ratio supported by the selected model." :
+        form.audio && !controls?.audio ? "Choose a model that supports audio, or turn audio off." : null;
     const speechProvider = provider ?? media?.providers.find(item => item.id === media.default_provider);
     const speech = media?.id === "audio" ? (selectedModel ?? speechProvider?.models.find(
         model => model.id === speechProvider.default_model && model.available))?.speech : undefined;
@@ -109,14 +122,15 @@ export function resolveLabForm(capabilities: MediaCapabilities, form: LabForm) {
     const values = { ...form, media: (media?.id ?? form.media) as MediaType,
         provider: provider?.id ?? "", model: selectedModel?.id ?? "",
         purpose: choice(form.purpose, media?.purposes ?? [], "general"),
-        aspect: choice(form.aspect, controls?.aspect_ratios ?? []),
+        aspect: sourceAspect ? "" : (media?.id === "video" && form.aspect) || choice(form.aspect, controls?.aspect_ratios ?? []),
         quality: choice(form.quality, controls?.quality_profiles ?? [], "standard"),
         style: choice(form.style, controls?.styles ?? [], "auto"),
-        resolution: choice(form.resolution, controls?.resolutions ?? []),
+        resolution: (media?.id === "video" && form.resolution) || choice(form.resolution, controls?.resolutions ?? [], controls?.default_resolution),
         duration,
-        count: bounded(form.count, controls?.count ?? null), audio: !!controls?.audio && (form.audio || !!controls.native_audio_required),
+        count: bounded(form.count, controls?.count ?? null), audio: media?.id === "video" ? (form.audio || !!controls?.native_audio_required) : false,
     };
-    return { mediaOptions, media, providers, provider, models, controls, values, referenceSlots, speech, durationError,
+    return { mediaOptions, media, providers, provider, models, controls, values, referenceSlots, speech, durationError, videoControlError, sourceAspect,
+        preferredName: automatic?.display_name, providerDefaultAvailable: validDefault,
         usable: !!media && !!controls && (!!selectedModel || validDefault) && (media.id !== "audio" || !!speech) };
 }
 
@@ -128,9 +142,9 @@ export function resolveSpeechOptions(capabilities: SpeechCapabilities, options?:
 }
 
 export function buildMediaRequest(capabilities: MediaCapabilities, form: LabForm): MediaGenerationRequest {
-    const { values, usable, controls, referenceSlots, speech, durationError } = resolveLabForm(capabilities, form);
+    const { values, usable, controls, referenceSlots, speech, durationError, videoControlError } = resolveLabForm(capabilities, form);
     if (!usable) throw new Error("Choose an available media type and a supported model or default.");
-    if (durationError) throw new Error(durationError);
+    if (durationError || videoControlError) throw new Error(durationError || videoControlError || "Unsupported video option");
     if (!values.prompt.trim()) throw new Error("Describe what you want to generate.");
     const errors = referenceErrors(form.references, referenceSlots);
     if (errors.length) throw new Error(errors[0]);

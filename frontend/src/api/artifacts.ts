@@ -31,3 +31,8 @@ export function uploadArtifact(file: File, signal?: AbortSignal) {
     body.append("origin", "reference");
     return requestJSON<Artifact>("/v2/artifacts/uploads", { method: "POST", body, signal });
 }
+
+export function artifactPlaybackUrl(id: string) { return `/v2/artifacts/${encodeURIComponent(id)}/playback`; }
+export function prepareArtifactPlayback(id: string) {
+    return requestJSON<{ status: "ready" | "processing" }>(artifactPlaybackUrl(id), { method: "POST" });
+}

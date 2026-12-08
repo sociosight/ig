@@ -9,7 +9,7 @@ import sys
 
 _STAGES = {
     "worker_import", "resource_limits", "arguments", "codec_import", "open_media", "inspect_stream",
-    "seek_decode", "encode_preview", "write_result",
+    "seek_decode", "encode_preview", "encode_playback", "write_result",
 }
 _BOOTSTRAP = """
 import json

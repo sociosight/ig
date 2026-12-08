@@ -1,9 +1,14 @@
 """Bounded binary MP4 download. Each adapter authorizes its own CDN URL."""
+from io import BytesIO
 from time import monotonic as monotonic_clock
 
 import requests
 
 from ig_core.providers.video import VideoProviderError, VideoProviderTerminalError
+
+
+class VideoOutputLimitError(VideoProviderTerminalError):
+    pass
 
 
 def download_mp4(url: str, *, max_bytes: int, deadline_seconds: int,
@@ -19,16 +24,16 @@ def download_mp4(url: str, *, max_bytes: int, deadline_seconds: int,
                 raise VideoProviderTerminalError("Video output has an unsupported content type")
             length = response.headers.get("Content-Length")
             if length and (not length.isdigit() or int(length) > max_bytes):
-                raise VideoProviderTerminalError("Video output exceeds the download limit")
-            chunks, total = [], 0
+                raise VideoOutputLimitError("Video output exceeds the download limit")
+            output, total = BytesIO(), 0
             for chunk in response.iter_content(chunk_size=64 * 1024):
                 if monotonic() > deadline:
                     raise VideoProviderError("Video download deadline exceeded")
                 total += len(chunk)
                 if total > max_bytes:
-                    raise VideoProviderTerminalError("Video output exceeds the download limit")
-                chunks.append(chunk)
-            data = b"".join(chunks)
+                    raise VideoOutputLimitError("Video output exceeds the download limit")
+                output.write(chunk)
+            data = output.getvalue()
     except requests.RequestException:
         raise VideoProviderError("Video output download unavailable") from None
     if len(data) < 12 or data[4:8] != b"ftyp":

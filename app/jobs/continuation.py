@@ -254,15 +254,14 @@ def _finalize_claim(claim: _PollClaim, result: HandlerResult | TerminalOperation
             from app.artifacts.storage.selection import select_write_store
             from app.artifacts.service import artifact_store
             writer = select_write_store(db, tenant_id=claim.tenant_id, user_id=claim.user_id, managed_store=artifact_store)
-        authorize_work(SessionLocal, claim.origin, claim.tenant_id, claim.user_id)
-        staged = stage_media_result(result.artifact, writer=writer)
-        try:
-            media_properties = inspect_media(result.artifact.data, result.artifact.media_type)
-        except Exception:
-            from app.artifacts.orphans import discard_unpublished
-            from app.artifacts.service import artifact_store
-            discard_unpublished(staged[0], artifact_store, sessions=SessionLocal)
-            raise
+        media_properties = inspect_media(result.artifact.data, result.artifact.media_type)
+        if claim.capability == "video.generate":
+            from app.media.video_service import validate_video_output
+            if not validate_video_output(operation, media_properties):
+                result = TerminalOperationError("Unverified native video output", code="VIDEO_PROVIDER_NATIVE_FORMAT")
+        if isinstance(result, Completed):
+            authorize_work(SessionLocal, claim.origin, claim.tenant_id, claim.user_id)
+            staged = stage_media_result(result.artifact, writer=writer)
 
     artifact_published = False
     try:

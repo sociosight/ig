@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.media.model_governance import ModelGovernanceError
+from ig_core.providers.byteplus.video import BASE_URL as BYTEPLUS_ORIGIN
 from ig_core.providers.kling.video import BASE_URL as KLING_ORIGIN
 
 
@@ -19,12 +20,13 @@ class ProviderField:
 
 
 API_KEY = (ProviderField("api_key", "API key", required=True),)
-CREDENTIAL_FIELDS = dict.fromkeys(("openai", "google", "alibaba", "kling"), API_KEY)
+CREDENTIAL_FIELDS = dict.fromkeys(("openai", "google", "alibaba", "kling", "byteplus"), API_KEY)
 SETTING_FIELDS = {
     "alibaba": (ProviderField(
         "base_url", "Model Studio workspace HTTPS origin", required=True, input_type="url",
         example="https://workspace-id.ap-southeast-1.maas.aliyuncs.com",
     ),),
+    "byteplus": (ProviderField("base_url", "ModelArk Singapore HTTPS origin", choices=(BYTEPLUS_ORIGIN,)),),
     "kling": (ProviderField("base_url", "Kling HTTPS origin", choices=(KLING_ORIGIN,)),),
 }
 GOVERNANCE_FIELDS = {"enabled_models", "default_models", "default_model"}

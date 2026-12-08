@@ -20,7 +20,13 @@ def inspect_video_file(source: Path) -> dict:
     if (0 < metadata["width"] <= MAX_DIMENSION and 0 < metadata["height"] <= MAX_DIMENSION
         and metadata["width"] * metadata["height"] <= MAX_PIXELS
         and all(math.isfinite(metadata[key]) and metadata[key] > 0 for key in ("duration_seconds", "fps"))):
-        return {key: metadata[key] for key in ("width", "height", "duration_seconds", "fps")}
+        properties = {key: metadata[key] for key in ("width", "height", "duration_seconds", "fps")}
+        # Only bounded codec identifiers enter persisted media metadata.
+        for key in ("codec", "pixel_format"):
+            value = metadata.get(key)
+            if isinstance(value, str) and value.isascii() and value.isidentifier() and len(value) <= 32:
+                properties[key] = value
+        return properties
     raise ValueError("Invalid media timing or dimensions")
 
 

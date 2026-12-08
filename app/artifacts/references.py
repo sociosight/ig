@@ -35,6 +35,14 @@ def resolve_references(db, references, *, slots, tenant_id, user_id, store=None,
             raise MediaRequestValidationError("Unsupported reference media or MIME type")
         if row.size_bytes is not None and not 0 < row.size_bytes <= slot.max_bytes:
             raise MediaRequestValidationError("Reference artifact exceeds supported size")
+        if row.media_type == "image" and row.width and row.height:
+            short, long = sorted((row.width, row.height))
+            ratio = row.width / row.height
+            if ((slot.min_image_edge is not None and short < slot.min_image_edge)
+                or (slot.max_image_edge is not None and long > slot.max_image_edge)
+                or (slot.min_image_aspect is not None and ratio < slot.min_image_aspect)
+                or (slot.max_image_aspect is not None and ratio > slot.max_image_aspect)):
+                raise MediaRequestValidationError("Unsupported reference image dimensions or aspect ratio")
         data = None
         if read_bytes:
             chunks, total = [], 0

@@ -10,6 +10,7 @@ from ig_core.media.catalog import (
     ModelMetadata as ModelMetadata,
     ProviderMetadata as ProviderMetadata,
 )
+from ig_core.media.selection import ModelCandidate
 from ig_core.media.schemas import InterfaceLevel
 from ig_core.media.speech import SpeechCapabilities
 from ig_core.media.technical import TechnicalCapabilities
@@ -22,6 +23,7 @@ class InterfaceSelection(BaseModel):
 
 class ModelCapability(BaseModel):
     known: Literal[True] = True
+    automatic_selection: bool = Field(default=True, exclude_if=lambda value: value)
     supported: bool = True
     enabled: bool = True
     lifecycle: ModelLifecycle = Field(default_factory=ModelLifecycle)
@@ -47,6 +49,7 @@ class ProviderCapability(BaseModel):
     available: bool
     default_model: str | None
     default_model_available: bool
+    default_model_is_explicit: bool = Field(default=False, exclude_if=lambda value: not value)
     models: list[ModelCapability]
 
 
@@ -54,6 +57,7 @@ class MediaCapability(BaseModel):
     id: str
     available: bool
     default_provider: str | None
+    automatic_model: ModelCandidate | None = Field(default=None, exclude_if=lambda value: value is None)
     providers: list[ProviderCapability]
     purposes: list[str] = Field(default_factory=list)
 

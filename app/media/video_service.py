@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
 from app.artifacts.storage.provider import artifact_store
-from app.media.model_governance import ModelGovernanceError, registered_model, resolve_model
+from app.media.model_governance import ModelGovernanceError, automatic_model_priority, model_policy, registered_model, resolve_model
 from ig_core.media.validation import MediaRequestValidationError
 from app.media.providers.registry import VIDEO_PROVIDERS, create_video_provider, video_provider_registration
 from ig_core.providers.video import ResolvedVideoReference, VideoProviderConfigurationError
@@ -37,7 +37,7 @@ def resolve_video_selection(db: Session, request: MediaGenerationRequest, *, ten
     if provider:
         video_provider_registration(provider)
     configurations = {row.provider: row for row in list_provider_configs(db, tenant_id=tenant_id)}
-    errors = []
+    errors, candidates = [], []
     for name, adapter in VIDEO_PROVIDERS.items():
         if provider and provider != name:
             continue
@@ -51,7 +51,16 @@ def resolve_video_selection(db: Session, request: MediaGenerationRequest, *, ten
         if explicit_model and not provider and explicit_model not in adapter.MODELS:
             continue
         try:
+            policy = model_policy(adapter, config, "video")
             model = resolve_model(adapter, config, "video", explicit_model)
+            if not explicit_model and not registered_model(adapter, model).automatic_selection and policy.source != "tenant_default":
+                continue
+            priority = automatic_model_priority("video", name, model, tenant_default=policy.source == "tenant_default")
+            candidates.append((priority, name, model))
+        except ModelGovernanceError as exc:
+            errors.append(exc)
+    for _, name, model in sorted(candidates, key=lambda candidate: candidate[0]):
+        try:
             validate_video_capabilities(request, name, model)
             if user_id and request.references:
                 resolve_video_references(db, request, tenant_id=tenant_id, user_id=user_id, read_bytes=False,
@@ -68,12 +77,13 @@ def resolve_video_selection(db: Session, request: MediaGenerationRequest, *, ten
 
 def resolved_video_request(request, selection):
     """Pin model defaults before serializing the Job request."""
-    if "audio" in request.output.model_fields_set:
-        return request
-    metadata = video_metadata(selection.provider, selection.model)
-    if metadata.capabilities.native_audio_required:
-        return request.model_copy(update={"output": request.output.model_copy(update={"audio": True})})
-    return request
+    controls = video_metadata(selection.provider, selection.model).capabilities
+    output = {}
+    if "audio" not in request.output.model_fields_set and controls.native_audio_required:
+        output["audio"] = True
+    if controls.first_frame_aspect_from_source and any(ref.role == "first_frame" for ref in request.references):
+        output["aspect_ratio"] = None
+    return request.model_copy(update={"output": request.output.model_copy(update=output)}) if output else request
 
 
 def resolve_video_references(
@@ -105,3 +115,27 @@ def validate_video_capabilities(request, provider, model):
     validate_model_capabilities(request, metadata)
     if metadata.technical.execution.mode != "asynchronous" or not metadata.technical.execution.polling_required:
         raise VideoProviderConfigurationError("Video model requires unsupported execution behavior")
+
+
+def validate_video_output(operation, properties):
+    """Verify measured native format when the model requires a specific codec."""
+    output = operation.metadata.get("output", {})
+    resolution = output.get("resolution")
+    if resolution is None:
+        return True
+    model = video_metadata(operation.provider, operation.model)
+    native_format = model.technical.video_resolution_formats.get(resolution)
+    if native_format is None or native_format.codec is None:
+        return True
+    if properties.get("codec") != native_format.codec:
+        return False
+    if native_format.bit_depth == 10 and not properties.get("pixel_format", "").endswith(("10le", "10be")):
+        return False
+    dimensions = properties.get("width", 0), properties.get("height", 0)
+    if output.get("aspect_ratio") is not None:
+        return dimensions == native_format.dimensions_by_aspect.get(output["aspect_ratio"])
+    # First-frame generation inherits the aspect ratio. The long edge can
+    # vary with that ratio, so compare pixel count against the documented tier.
+    return dimensions[0] * dimensions[1] >= min(
+        width * height for width, height in native_format.dimensions_by_aspect.values()
+    ) * 0.98

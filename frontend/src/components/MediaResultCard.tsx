@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { ArtifactVideoPlayback } from "./ArtifactVideoPlayback";
 import { ArtifactAudio } from "./ArtifactAudio";
 import { ArtifactPreviewImage } from "./ArtifactPreviewImage";
 import { ArtifactLink } from "./ArtifactAsset";
@@ -11,6 +12,7 @@ function time(value: string) { return Number.isNaN(Date.parse(value)) ? "—" : 
 
 export const MediaResultCard = memo(function MediaResultCard({ result }: { result: GenerationResult }) {
     const url = result.artifact ? artifactContentUrl(result.artifact.artifact_id) : null;
+    const nativeHevc = result.media_type === "video" && result.artifact?.metadata?.codec === "hevc";
     return <article className="media-result">
         <div className="result-heading"><strong>{humanize(result.media_type)}</strong>
             <span className={`job-status ${result.status}`}>{humanize(result.status)}</span></div>
@@ -32,6 +34,10 @@ export const MediaResultCard = memo(function MediaResultCard({ result }: { resul
             {result.completed_at && <div><dt>Finished</dt><dd><time dateTime={result.completed_at}>{time(result.completed_at)}</time></dd></div>}
         </dl>
         {result.error && <p className="error" role="alert">{safeMessage(result.error)}</p>}
+        {nativeHevc && result.artifact && result.artifact.content_available !== false &&
+            <ArtifactVideoPlayback key={result.artifact.artifact_id} artifactId={result.artifact.artifact_id} />}
         {url && <ArtifactLink href={url} target="_blank" rel="noreferrer">Open {result.media_type} output</ArtifactLink>}
+        {url && nativeHevc && result.artifact?.content_available !== false &&
+            <ArtifactLink href={url} download={result.artifact?.filename ?? "native-video.mp4"}>Download native MP4</ArtifactLink>}
     </article>;
 });

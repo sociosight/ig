@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import warnings
 
+from ig_core.artifacts.playback import MAX_PLAYBACK_BYTES, PLAYBACK_CPU_SECONDS, PLAYBACK_KIND, playback_copy
 from ig_core.artifacts.preview_policy import (
     IMAGE_EDGE, FRAME_SIZE, MAX_PIXELS, MAX_DIMENSION, MAX_VIDEO_SECONDS, MAX_PREVIEW_BYTES, frame_positions,
 )
@@ -96,7 +97,8 @@ def video_metadata(source, *, stage):
         fps = float(stream.average_rate)
         if not math.isfinite(duration) or not 0 < duration <= MAX_VIDEO_SECONDS or not math.isfinite(fps) or not 0 < fps <= 1000:
             raise ValueError("Unsupported media timing")
-        return {"width": width, "height": height, "duration_seconds": duration, "fps": fps}
+        return {"width": width, "height": height, "duration_seconds": duration, "fps": fps,
+                "codec": stream.codec_context.name, "pixel_format": stream.codec_context.pix_fmt}
 
 
 def main():
@@ -111,8 +113,11 @@ def main():
     try:
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024,) * 2)
-        resource.setrlimit(resource.RLIMIT_CPU, (15, 15))
-        resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_PREVIEW_BYTES,) * 2)
+        playback = len(sys.argv) > 1 and sys.argv[1] == PLAYBACK_KIND
+        cpu_limit = PLAYBACK_CPU_SECONDS if playback else 15
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit,) * 2)
+        output_limit = MAX_PLAYBACK_BYTES if playback else MAX_PREVIEW_BYTES
+        resource.setrlimit(resource.RLIMIT_FSIZE, (output_limit,) * 2)
         resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         stage("arguments")
@@ -121,6 +126,8 @@ def main():
             result = video_metadata(Path(source), stage=stage)
         elif kind == "contact_sheet":
             result = video_preview(Path(source), Path(destination), stage=stage)
+        elif kind == PLAYBACK_KIND:
+            result = playback_copy(Path(source), Path(destination), stage=stage)
         elif kind == "thumbnail":
             stage("encode_preview")
             result = image_preview(Path(source), Path(destination))

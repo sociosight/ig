@@ -25,6 +25,9 @@ class GenerationControls(BaseModel):
     duration_seconds: IntegerRange | None = None
     audio: bool = False
     native_audio_required: bool = Field(default=False, exclude_if=lambda value: not value)
+    first_frame_aspect_from_source: bool = Field(default=False, exclude_if=lambda value: not value)
+    default_resolution: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    higher_cost_resolutions: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     count: IntegerRange
     layout_types: list[str]
     panel_counts: list[int] = Field(default_factory=list)
@@ -50,6 +53,7 @@ class ModelMetadata:
     technical: TechnicalCapabilities | None = None
     lifecycle: ModelLifecycle = field(default_factory=ModelLifecycle)
     speech: SpeechCapabilities | None = None
+    automatic_selection: bool = True
 
 
 @dataclass(frozen=True)

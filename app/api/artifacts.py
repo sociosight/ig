@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.auth.dependencies import get_db
 from app.artifacts import previews
+from ig_core.artifacts.playback import PLAYBACK_KIND
 from ig_core.artifacts.preview_policy import VERSION, MAX_PREVIEW_BYTES
 from pathlib import Path
 from typing import Literal
@@ -29,7 +30,7 @@ from app.tenancy.context import TenantContext
 from app.tenancy.nexus import NexusDenied, NexusUnavailable
 from app.tenancy.nexus_access import authorize_work
 from app.tenancy.dependencies import (
-    get_authenticated_tenant_context,
+    get_authenticated_tenant_context, require_same_origin_write,
 )
 
 from app.artifacts.storage.provider import (
@@ -42,6 +43,8 @@ router = APIRouter(
 )
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+PRIVATE_CONTENT = {"Cache-Control": "private, no-store", "Vary": "Cookie, Authorization",
+                   "X-Content-Type-Options": "nosniff"}
 
 SUPPORTED_IMAGE_TYPES = {
     "image/png": "png",
@@ -259,15 +262,24 @@ def read_artifact_content(
     request: Request,
     context: TenantContext = Depends(get_authenticated_tenant_context),
 ):
+    artifact = owned_content_artifact(artifact_id, context)
+    return serve_content(request, uri=artifact.storage_uri, size_hint=artifact.size_bytes,
+                         filename=artifact.filename or artifact.artifact_id,
+                         content_type=artifact.mime_type or "application/octet-stream")
+
+
+def owned_content_artifact(artifact_id, context):
     artifact = get_artifact(artifact_id, user_id=context.membership.user_id, tenant_id=context.tenant.tenant_id)
-    private = {"Cache-Control": "private, no-store", "Vary": "Cookie, Authorization",
-               "X-Content-Type-Options": "nosniff"}
     if artifact is None:
-        raise HTTPException(404, detail="Artifact not found", headers=private)
+        raise HTTPException(404, detail="Artifact not found", headers=PRIVATE_CONTENT)
     if unavailable(artifact):
         raise HTTPException(410, detail={"code": "ARTIFACT_CONTENT_REMOVED", "reason": artifact.content_removal_reason},
-                            headers=private)
-    uri = artifact.storage_uri
+                            headers=PRIVATE_CONTENT)
+    return artifact
+
+
+def serve_content(request, *, uri, size_hint, filename, content_type):
+    private = PRIVATE_CONTENT
     try:
         stat = artifact_store.stat(uri)
     except ValueError:
@@ -276,7 +288,7 @@ def read_artifact_content(
         raise HTTPException(502, detail="Artifact content is unavailable", headers=private) from None
     if stat is None:
         raise HTTPException(404, detail="Artifact content is missing", headers=private)
-    size = stat.size_bytes if stat.size_bytes is not None else artifact.size_bytes
+    size = stat.size_bytes if stat.size_bytes is not None else size_hint
     if size is None or size < 0:
         raise HTTPException(502, detail="Artifact content size is unavailable", headers=private)
 
@@ -288,13 +300,11 @@ def read_artifact_content(
         selected = resolve_range(ranges[0], size) if len(ranges) == 1 and "if-range" not in request.headers else None
     except UnsatisfiableRange:
         return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
-    filename = artifact.filename or artifact.artifact_id
     encoded_filename = quote(filename, safe="")
     headers["Content-Disposition"] = (
         f'inline; filename="{filename}"' if encoded_filename == filename else f"inline; filename*=UTF-8''{encoded_filename}"
     )
     headers["Content-Length"] = str(selected.length if selected is not None else size)
-    content_type = artifact.mime_type or "application/octet-stream"
     if not size:
         return Response(headers=headers, media_type=content_type)
     if selected is not None:
@@ -312,6 +322,39 @@ def read_artifact_content(
         raise HTTPException(502, detail="Artifact content is unavailable", headers=private) from None
     return ArtifactContentResponse(content, first, status_code=206 if selected is not None else 200,
                                    media_type=content_type, headers=headers)
+
+@router.post("/{artifact_id}/playback", dependencies=[Depends(require_same_origin_write)])
+def prepare_video_playback(
+    artifact_id: str, db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_authenticated_tenant_context),
+):
+    artifact = owned_content_artifact(artifact_id, context)
+    if artifact.mime_type != "video/mp4" or (artifact.metadata_json or {}).get("codec") != "hevc":
+        raise HTTPException(415, detail="Compatible playback requires an inspected HEVC video", headers=PRIVATE_CONTENT)
+    authorize = (partial(authorize_work, SessionLocal, context.work_origin, artifact.tenant_id, artifact.user_id)
+                 if context.work_origin is not None else None)
+    row = previews.ensure_preview(db, artifact, playback=True, authorize=authorize)
+    if row is None or row.status == "processing":
+        return JSONResponse({"status": "processing"}, 202, headers={**PRIVATE_CONTENT, "Retry-After": "3"})
+    if row.status != "ready":
+        return JSONResponse({"status": "failed", "code": row.error_code}, 422, headers=PRIVATE_CONTENT)
+    return JSONResponse({"status": "ready", "sha256": row.etag, "width": row.width, "height": row.height,
+                         "size_bytes": row.size_bytes}, headers=PRIVATE_CONTENT)
+
+
+@router.get("/{artifact_id}/playback")
+def read_video_playback(
+    artifact_id: str, request: Request, db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_authenticated_tenant_context),
+):
+    owned_content_artifact(artifact_id, context)
+    row = db.get(ArtifactPreview, (artifact_id, PLAYBACK_KIND, VERSION))
+    if row is None or row.status != "ready" or not row.storage_uri:
+        raise HTTPException(404, detail="Compatible playback is unavailable", headers=PRIVATE_CONTENT)
+    uri, size = row.storage_uri, row.size_bytes
+    db.rollback()
+    return serve_content(request, uri=uri, size_hint=size, filename="compatible-playback.mp4", content_type="video/mp4")
+
 
 @router.get("/{artifact_id}/preview")
 def read_artifact_preview(

@@ -198,7 +198,13 @@ def validate_model_capabilities(request: MediaGenerationRequest, metadata: "Mode
     if image_reference_count > 1 and "multi_reference_conditioning" not in technical.operations:
         raise MediaRequestValidationError("Model does not support multiple references", code="REFERENCE_COUNT_UNSUPPORTED")
     ratio = request.output.aspect_ratio
-    if ratio is not None and ratio not in controls.aspect_ratios:
+    source_aspect = (request.media_type == "video" and controls.first_frame_aspect_from_source
+                     and operation == "image_to_video")
+    if source_aspect and ratio is not None and "aspect_ratio" in request.output.model_fields_set:
+        raise MediaRequestValidationError("This model uses the first-frame image aspect ratio", code="ASPECT_RATIO_UNSUPPORTED")
+    if request.media_type == "video" and ratio is None and not source_aspect:
+        raise MediaRequestValidationError("An explicit video aspect ratio is required", code="ASPECT_RATIO_UNSUPPORTED")
+    if not source_aspect and ratio is not None and ratio not in controls.aspect_ratios:
         message = f"Unsupported video aspect ratio: {ratio}" if request.media_type == "video" else "Unsupported model aspect ratio"
         raise MediaRequestValidationError(message, code="ASPECT_RATIO_UNSUPPORTED")
     if technical.max_prompt_characters and len(request.intent.description) > technical.max_prompt_characters:

@@ -1,6 +1,6 @@
 """Tenant admission for normalized model selection. No provider calls."""
 from app.artifacts.references import resolve_references, scoped_reference_artifacts
-from app.media.model_governance import ModelGovernanceError, enabled_model_ids, model_is_current, model_policy
+from app.media.model_governance import ModelGovernanceError, automatic_model_priority, enabled_model_ids, model_is_current, model_policy
 from app.media.providers.registry import MEDIA_PROVIDERS
 from app.tenancy.provider_configs import list_provider_configs
 from ig_core.media.selection import (
@@ -127,9 +127,17 @@ def resolve_selection(db, request, *, tenant_id, user_id):
         except ModelGovernanceError:
             default = None
         defaults.add((provider, default))
-        automatic.extend(sorted(models, key=lambda model: model.candidate.model != default))
+        auto_ids = {metadata.id for metadata in adapter.CAPABILITIES.models if metadata.automatic_selection}
+        eligible_for_auto = [item for item in models if item.candidate.model in auto_ids
+                             or (provider, item.candidate.model) in tenant_defaults]
+        automatic.extend(sorted(eligible_for_auto, key=lambda item: item.candidate.model != default))
 
-    automatic.sort(key=lambda item: (item.candidate.provider, item.candidate.model) not in tenant_defaults)
+    automatic.sort(key=lambda item: automatic_model_priority(
+        request.media_type, item.candidate.provider, item.candidate.model,
+        tenant_default=(item.candidate.provider, item.candidate.model) in tenant_defaults,
+    ) if request.media_type == "video" else (
+        (item.candidate.provider, item.candidate.model) not in tenant_defaults
+    ))
 
     rejected = []
     for candidate in policy.candidates:

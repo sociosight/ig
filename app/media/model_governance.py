@@ -116,3 +116,12 @@ def apply_model_policy(config, media, enabled_models, default_model):
         config[key] = mapping
     if media == "image":
         config.pop("default_model", None)
+
+
+def automatic_model_priority(media, provider, model, *, tenant_default=False):
+    """Keep configured tenant preferences ahead of product defaults."""
+    from app.media.providers.registry import PREFERRED_AUTOMATIC_MODELS
+
+    if tenant_default:
+        return 0
+    return 1 if PREFERRED_AUTOMATIC_MODELS.get(media) == (provider, model) else 2

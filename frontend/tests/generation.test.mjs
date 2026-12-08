@@ -200,3 +200,38 @@ test("Lab selection defaults to AUTO and a complete model choice is exact", asyn
         mode: "LOCKED", candidates: [{ provider: "studio", model: "model-a" }],
     });
 });
+
+test("advertised automatic video model supplies safe defaults and Standard is explicit", () => {
+    const caps = capabilities();
+    const video = caps.media_types[1];
+    const basic = {...video.providers[0].models[0].capabilities, default_resolution: "720p",
+        first_frame_aspect_from_source: true, max_references: 1, reference_roles: ["first_frame"],
+        duration_seconds: {min: 4, max: 30}};
+    const flash = model("flash", basic);
+    const standard = {...model("standard", {...basic, resolutions: ["480p", "720p", "1080p", "4k"],
+        higher_cost_resolutions: ["1080p", "4k"]}), automatic_selection: false};
+    const slot = {name: "first_frame", media_types: ["image"], mime_types: ["image/png"],
+        roles: ["first_frame"], min_count: 0, max_count: 1, max_bytes: 10000, strengths: []};
+    flash.technical = {reference_inputs: [slot]};
+    standard.technical = flash.technical;
+    video.providers.push(provider("ark", [flash, standard]));
+    video.automatic_model = {provider: "ark", model: "flash"};
+    const initial = form({media: "video"});
+    const resolved = resolveLabForm(caps, initial);
+    assert.equal(resolved.preferredName, "Display flash");
+    assert.deepEqual(buildMediaRequest(caps, initial).output, {
+        aspect_ratio: "16:9", resolution: "720p", duration_seconds: 5, audio: false,
+    });
+    const explicit = form({media: "video", mode: "hard", provider: "ark", model: "standard",
+        resolution: "4k", duration: 15, audio: true});
+    const highQuality = buildMediaRequest(caps, explicit);
+    assert.deepEqual(highQuality.advanced, {provider: "ark", model: "standard"});
+    assert.deepEqual(highQuality.output, {aspect_ratio: "16:9", resolution: "4k", duration_seconds: 15, audio: true});
+    const changed = {...explicit, model: "flash"};
+    assert.equal(resolveLabForm(caps, changed).values.resolution, "4k");
+    assert.throws(() => buildMediaRequest(caps, changed), /resolution/);
+    const attached = {...explicit, references: [{artifact_id: "frame", role: "first_frame",
+        artifact: {artifact_id: "frame", media_type: "image", mime_type: "image/png", size_bytes: 100}}]};
+    assert.equal(resolveLabForm(caps, attached).sourceAspect, true);
+    assert.deepEqual(buildMediaRequest(caps, attached).output, {resolution: "4k", duration_seconds: 15, audio: true});
+});

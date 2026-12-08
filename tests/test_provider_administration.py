@@ -125,6 +125,34 @@ class ProviderAdministrationTests(contracts.MediaJobTestCase):
             row = db.get(TenantProviderConfig, ("tenant-one", "alibaba"))
             self.assertEqual(decrypt_credentials(row.encrypted_credentials), {"api_key": INITIAL})
 
+    def test_byteplus_validates_origin_and_preserves_or_replaces_encrypted_key(self):
+        from ig_core.providers.byteplus.video import BASE_URL, FLASH, STANDARD
+
+        url = "/v2/tenant/providers/byteplus"
+        unsupported = self.client.put(url, json={"credentials": {"api_key": INITIAL},
+            "config": {"base_url": "https://example.test"}})
+        self.assertEqual(unsupported.status_code, 400)
+        self.assertNotIn(INITIAL, unsupported.text)
+        response = self.client.put(url, json={"enabled": True, "credentials": {"api_key": INITIAL},
+            "config": {"base_url": BASE_URL}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.catalog("byteplus")["media"][0]["default_model"], FLASH)
+        with self.sessions() as db:
+            ciphertext = db.get(TenantProviderConfig, ("tenant-one", "byteplus")).encrypted_credentials
+            self.assertNotIn(INITIAL, ciphertext)
+        update = self.client.put(url, json={"credentials": {"api_key": ""}, "model_policies": {
+            "video": {"enabled_models": [STANDARD], "default_model": STANDARD}}})
+        self.assertEqual(update.status_code, 200, update.text)
+        with self.sessions() as db:
+            self.assertEqual(db.get(TenantProviderConfig, ("tenant-one", "byteplus")).encrypted_credentials, ciphertext)
+        rotated = self.client.put(url, json={"enabled": False, "credentials": {"api_key": REPLACEMENT}})
+        self.assertEqual(rotated.status_code, 200, rotated.text)
+        self.assertNotIn(REPLACEMENT, rotated.text)
+        with self.sessions() as db:
+            row = db.get(TenantProviderConfig, ("tenant-one", "byteplus"))
+            self.assertFalse(row.enabled)
+            self.assertEqual(decrypt_credentials(row.encrypted_credentials), {"api_key": REPLACEMENT})
+
     def test_member_other_tenant_and_foreign_origin_denied(self):
         app.dependency_overrides.pop(get_current_user)
         with self.sessions() as db:

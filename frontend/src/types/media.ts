@@ -10,6 +10,10 @@ export interface ReferenceInputSlot {
     min_count: number;
     max_count: number;
     max_bytes: number;
+    min_image_edge?: number;
+    max_image_edge?: number;
+    min_image_aspect?: number;
+    max_image_aspect?: number;
     strengths: ("loose" | "normal" | "strong")[];
 }
 export interface TechnicalCapabilities {
@@ -42,6 +46,9 @@ export interface GenerationCapabilities {
     duration_seconds: Range | null;
     audio: boolean;
     native_audio_required?: boolean;
+    first_frame_aspect_from_source?: boolean;
+    default_resolution?: string;
+    higher_cost_resolutions?: string[];
     count: Range;
     layout_types: string[];
     quality_profiles: string[];
@@ -65,6 +72,7 @@ export interface SpeechCapabilities {
 export interface MediaModel {
     speech?: SpeechCapabilities;
     known?: boolean;
+    automatic_selection?: boolean;
     enabled?: boolean;
     lifecycle?: { deprecated: boolean; sunset_at: string | null; replacement_model: string | null };
     usable: boolean;
@@ -85,12 +93,14 @@ export interface MediaProvider {
     available: boolean;
     default_model: string | null;
     default_model_available: boolean;
+    default_model_is_explicit?: boolean;
     models: MediaModel[];
 }
 export interface MediaCapability {
     id: string;
     available: boolean;
     default_provider: string | null;
+    automatic_model?: ModelCandidate;
     providers: MediaProvider[];
     purposes: string[];
 }
@@ -110,7 +120,7 @@ export interface ImageOutput {
     count?: number;
 }
 export interface VideoOutput {
-    aspect_ratio?: string;
+    aspect_ratio?: string | null;
     resolution?: string;
     duration_seconds?: number;
     audio: boolean;

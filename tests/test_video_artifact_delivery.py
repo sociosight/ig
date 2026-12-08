@@ -174,7 +174,7 @@ class VideoArtifactDeliveryTests(MediaJobTestCase):
         for original in (self.trailing, self.leading):
             values = inspect_media(original, "video")
             self.assertEqual(values, {"width": 480, "height": 854, "duration_seconds": 5.0,
-                                      "fps": 30.0, "sha256": sha256(original).hexdigest()})
+                                      "fps": 30.0, "sha256": sha256(original).hexdigest(), "codec": "h264", "pixel_format": "yuv420p"})
             with av.open(BytesIO(original)) as container:
                 self.assertEqual(container.streams.video[0].codec_context.name, "h264")
                 self.assertEqual(container.streams.audio[0].codec_context.name, "aac")

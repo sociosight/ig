@@ -30,6 +30,7 @@ export function editorFormErrors(capabilities: MediaCapabilities, form: LabForm)
         .filter(key => form[key] !== "" && form[key] !== null && resolved.values[key] !== form[key]);
     const errors = differences.map(key => `Draft ${key} is unavailable. Choose a supported value; the original draft has been preserved.`);
     if (resolved.durationError) errors.push(resolved.durationError);
+    if (resolved.videoControlError) errors.push(resolved.videoControlError);
     if (form.mode === "easy" && form.media === "image" && ((form.style && form.style !== "auto") ||
         (form.quality && form.quality !== "standard") || (form.count !== null && form.count !== resolved.controls?.count.min))) {
         errors.push("Choose Medium or Hard mode to preserve the draft style, quality or count.");

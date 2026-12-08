@@ -38,7 +38,7 @@ class ResolvedVideoRequest:
     provider: str
     model: str
     duration_seconds: int
-    aspect_ratio: str
+    aspect_ratio: str | None
     resolution: str
     audio: bool
     references: list[ResolvedVideoReference] = field(default_factory=list)

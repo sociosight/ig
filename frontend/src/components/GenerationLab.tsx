@@ -57,6 +57,7 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
         setEligibility(null);
         setSelectionError("");
         setForm(previous => ({ ...(!editor && capabilities ? resolveLabForm(capabilities, previous).values : previous),
+            ...(previous.media === "video" ? { aspect: previous.aspect, resolution: previous.resolution, audio: previous.audio } : {}),
             duration: previous.duration, ...patch }));
     }
     function requestForSubmission(catalog: MediaCapabilities): MediaGenerationRequest {
@@ -133,7 +134,7 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                         </select></label>
                         {resolved.provider && capabilities.interface_levels[form.mode].explicit_model_selection && <label>Model
                             <select value={editor ? form.model : resolved.values.model} onChange={event => update({ model: event.target.value })}>
-                                <option value="" disabled={!resolved.provider.default_model_available}>Auto · provider default</option>
+                                <option value="" disabled={!resolved.providerDefaultAvailable}>Auto · provider default</option>
                                 {resolved.models.map(model => {
                                     const assessment = eligibility?.evaluations.find(item =>
                                         item.candidate.provider === resolved.provider?.id && item.candidate.model === model.id);
@@ -146,9 +147,10 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                     {resolved.speech && <SpeechControls capabilities={resolved.speech}
                         values={resolveSpeechOptions(resolved.speech, form.speech)} onChange={speech => update({ speech })} />}
                     {resolved.values.media !== "audio" && resolved.controls && resolved.media && <GenerationControls media={resolved.values.media} controls={resolved.controls}
-                        purposes={resolved.media.purposes} values={editor ? form : resolved.values} onChange={update} />}
+                        purposes={resolved.media.purposes} values={editor ? form : resolved.values} sourceAspect={resolved.sourceAspect} onChange={update} />}
+                    {(resolved.videoControlError || resolved.durationError) && <p className="error" role="alert">{resolved.videoControlError || resolved.durationError}</p>}
                     {!resolved.usable && <p className="error">No usable shared controls or provider default. Choose an available model in Hard mode.</p>}
-                    <p className="lab-help">{resolved.values.provider ? "Using the selected provider’s generic controls." : "Auto shows controls shared by available models. IG chooses the provider and model."}
+                    <p className="lab-help">{resolved.values.provider ? "Using the selected provider’s generic controls." : resolved.preferredName ? `Auto prefers ${resolved.preferredName} for compatible requests.` : "IG chooses a compatible provider and model."}
                         {form.mode === "easy" && resolved.values.media === "image" ? " Medium and Hard add quality and style controls." : ""}</p>
                     {resolved.values.media !== "audio" && <fieldset disabled={editor?.policy.reference_editing === false} className="lab-fieldset">
                         <ReferenceAttachments key={JSON.stringify(resolved.referenceSlots)} references={form.references} slots={resolved.referenceSlots}
@@ -163,7 +165,7 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                         <ul>{eligibility.evaluations.filter(item => item.eligible || item.candidate.provider === resolved.values.provider).map(item =>
                             <li key={`${item.candidate.provider}/${item.candidate.model}`}>{item.candidate.model} · {item.eligible ? "Eligible" : item.reasons.map(reason => reason.message).join(", ")}</li>)}</ul>
                     </div>}
-                    <button className="generate-button" type="submit" disabled={(eligibility !== null && eligibility.selected === null) || !resolved.usable || !form.prompt.trim() || (!!resolved.speech && form.prompt.trim().length > resolved.speech.max_text_characters) || submitting || attachmentErrors.length > 0 || preservedErrors.length > 0}>
+                    <button className="generate-button" type="submit" disabled={(eligibility !== null && eligibility.selected === null) || !resolved.usable || !form.prompt.trim() || (!!resolved.speech && form.prompt.trim().length > resolved.speech.max_text_characters) || submitting || attachmentErrors.length > 0 || preservedErrors.length > 0 || !!resolved.videoControlError || !!resolved.durationError}>
                         {submitting ? "Submitting…" : `Generate ${resolved.values.media}`}</button>
                 </fieldset>
             </>}

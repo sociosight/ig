@@ -13,6 +13,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ig_core.artifacts.decoder import DecoderFailure, run_video_decoder
+from ig_storage import ByteRange
+from ig_core.artifacts.playback import MAX_OUTPUT_FRAMES, MAX_PLAYBACK_BYTES, PLAYBACK_KIND, PLAYBACK_TIMEOUT
 from ig_core.artifacts.preview_policy import (
     VERSION, PROCESS_TIMEOUT, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MAX_PREVIEW_BYTES, kind_for,
 )
@@ -88,10 +90,13 @@ def process_source(kind: str, storage_uri: str, size_bytes: int | None) -> tuple
     if size_bytes is not None and not 0 < size_bytes <= limit:
         raise PreviewFailure("SOURCE_SIZE_LIMIT")
     with TemporaryDirectory(prefix="ig-preview-") as directory:
-        source, destination = Path(directory) / "source.bin", Path(directory) / "preview.webp"
+        source = Path(directory) / "source.bin"
+        destination = Path(directory) / ("playback.mp4" if kind == PLAYBACK_KIND else "preview.webp")
         total = 0
+        chunks = (artifact_store.iter_range(storage_uri, ByteRange(0, size_bytes, size_bytes))
+                  if kind == PLAYBACK_KIND and size_bytes else artifact_store.iter_bytes(storage_uri))
         with source.open("wb") as output:
-            for chunk in artifact_store.iter_bytes(storage_uri):
+            for chunk in chunks:
                 total += len(chunk)
                 if total > limit:
                     raise PreviewFailure("SOURCE_SIZE_LIMIT")
@@ -106,7 +111,8 @@ def process_source(kind: str, storage_uri: str, size_bytes: int | None) -> tuple
         else:
             # Native video decode retains hard memory/CPU/wall-clock isolation.
             try:
-                metadata = run_video_decoder(kind, source, destination, timeout=PROCESS_TIMEOUT)
+                metadata = run_video_decoder(kind, source, destination,
+                                             timeout=PLAYBACK_TIMEOUT if kind == PLAYBACK_KIND else PROCESS_TIMEOUT)
             except DecoderFailure as exc:
                 code = "PROCESSING_TIMEOUT" if exc.stage == "timeout" else "PROCESSING_FAILED"
                 raise PreviewFailure(code, exception_class=exc.exception_class, returncode=exc.returncode,
@@ -114,6 +120,12 @@ def process_source(kind: str, storage_uri: str, size_bytes: int | None) -> tuple
             if not destination.is_file():
                 raise PreviewFailure("PROCESSING_FAILED", decoder_stage="worker_result")
         data = destination.read_bytes()
+        if kind == PLAYBACK_KIND:
+            if (not 0 < len(data) <= MAX_PLAYBACK_BYTES or data[4:8] != b"ftyp"
+                or not 0 < metadata["width"] <= 1280 or not 0 < metadata["height"] <= 1280
+                or not 1 <= metadata["frame_count"] <= MAX_OUTPUT_FRAMES):
+                raise PreviewFailure("PROCESSING_FAILED")
+            return data, metadata
         if (not 0 < len(data) <= MAX_PREVIEW_BYTES or data[:4] != b"RIFF" or data[8:12] != b"WEBP"
             or not 0 < metadata["width"] <= 768 or not 0 < metadata["height"] <= 512
             or not 1 <= metadata["frame_count"] <= 6):
@@ -121,7 +133,8 @@ def process_source(kind: str, storage_uri: str, size_bytes: int | None) -> tuple
         return data, metadata
 
 
-def ensure_preview(db: Session, artifact: Artifact, *, wait_for_slot: bool = False, authorize=None) -> ArtifactPreview | None:
+def ensure_preview(db: Session, artifact: Artifact, *, wait_for_slot: bool = False, authorize=None,
+                   playback: bool = False) -> ArtifactPreview | None:
     """Return cached/fenced state; None means this instance is at capacity.
 
     No transaction spans media reads, decoding or derivative-storage I/O.
@@ -132,6 +145,10 @@ def ensure_preview(db: Session, artifact: Artifact, *, wait_for_slot: bool = Fal
     if artifact is None or artifact.cleanup_started_at is not None or artifact.content_removed_at is not None:
         return None
     kind = kind_for(artifact.media_type, artifact.mime_type)
+    if playback:
+        if kind != "contact_sheet" or (artifact.metadata_json or {}).get("codec") != "hevc":
+            return None
+        kind = PLAYBACK_KIND
     if kind is None:
         return None
     identity = (artifact.artifact_id, kind, VERSION)
@@ -190,7 +207,7 @@ def ensure_preview(db: Session, artifact: Artifact, *, wait_for_slot: bool = Fal
             from app.artifacts.storage.selection import select_write_store
             writer = select_write_store(db, tenant_id=owner_tenant_id, user_id=owner_user_id,
                                         managed_store=artifact_store, original_uri=source_uri)
-            uri = writer.put_bytes(filename="preview.webp", data=data)
+            uri = writer.put_bytes(filename="playback.mp4" if playback else "preview.webp", data=data)
             track_write(db, uri, artifact_store)
             if authorize is not None:
                 authorize()

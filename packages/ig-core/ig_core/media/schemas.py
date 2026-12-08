@@ -133,7 +133,7 @@ class MediaAdvancedOptions(BaseModel):
 class VideoOutputPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
     duration_seconds: int = Field(default=5, ge=1, le=86400, strict=True)
-    aspect_ratio: str = Field(default="16:9", pattern=r"^[0-9]{1,3}:[0-9]{1,3}$")
+    aspect_ratio: str | None = Field(default="16:9", pattern=r"^[0-9]{1,3}:[0-9]{1,3}$")
     resolution: str = Field(default="720p", min_length=1, max_length=32)
     audio: bool = Field(default=False, strict=True)
     count: Literal[1] = 1

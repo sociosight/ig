@@ -34,6 +34,10 @@ class ReferenceInputSlot(BaseModel):
     min_count: int = Field(default=0, ge=0)
     max_count: int = Field(ge=1)
     max_bytes: int = Field(gt=0)
+    min_image_edge: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    max_image_edge: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    min_image_aspect: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    max_image_aspect: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     strengths: tuple[Literal["loose", "normal", "strong"], ...] = ()
 
     @model_validator(mode="after")
@@ -41,6 +45,13 @@ class ReferenceInputSlot(BaseModel):
         if self.min_count > self.max_count or len(set(self.roles)) != len(self.roles):
             raise ValueError("Invalid reference slot bounds/roles")
         return self
+
+
+class VideoResolutionFormat(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    bit_depth: int = Field(gt=0)
+    codec: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    dimensions_by_aspect: dict[str, tuple[int, int]] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class TechnicalCapabilities(BaseModel):
@@ -54,6 +65,8 @@ class TechnicalCapabilities(BaseModel):
     reference_mime_types: tuple[str, ...] = ()
     output_mime_types: tuple[str, ...] = ()
     max_prompt_characters: int | None = Field(default=None, gt=0)
+    output_frame_rate: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    video_resolution_formats: dict[str, VideoResolutionFormat] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def unique_slots(self):

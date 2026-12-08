@@ -42,7 +42,8 @@ def recover_video_artifact(db: Session, *, artifact_id: str, tenant_id: str, use
                 destination.write(chunk)
         if not total or (stored_size is not None and total != stored_size) or digest.hexdigest() != expected_sha256:
             raise VideoRecoveryError("Downloaded original failed integrity verification")
-        measured = inspect_video_file(source)
+        native = inspect_video_file(source)
+        measured = {key: native[key] for key in ("width", "height", "duration_seconds", "fps")}
 
     # Coordinate with retention and verify the same immutable original is still
     # active before making any writes.

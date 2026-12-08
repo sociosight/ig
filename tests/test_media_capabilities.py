@@ -251,7 +251,7 @@ class CapabilityDiscoveryTests(MediaJobTestCase):
             document = self.document()
             video = next(m for m in document["media_types"] if m["id"] == "video")
             self.assertTrue(video["available"])
-            self.assertEqual(video["default_provider"], "alibaba")
+            self.assertEqual(video["default_provider"], "test-provider")
             future = next(p for p in video["providers"] if p["id"] == "test-provider")
             self.assertEqual(future["default_model"], "test-alternate")
             self.assertEqual(future["models"][0]["use_cases"], ["draft"])
@@ -259,7 +259,7 @@ class CapabilityDiscoveryTests(MediaJobTestCase):
                 result = resolve_video_selection(db, MediaGenerationRequest(
                     media_type="video", intent={"description": "test"},
                 ), tenant_id="tenant-one")
-                self.assertEqual(result.provider, "alibaba")
+                self.assertEqual((result.provider, result.model), ("test-provider", "test-alternate"))
 
     def test_image_registry_preserves_factory_behavior(self):
         with patch.object(OpenAIImageProvider, "__init__", return_value=None) as constructor:
