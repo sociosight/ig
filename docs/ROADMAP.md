@@ -1,20 +1,31 @@
 # IG roadmap
 
-Last updated: 2026-12-07
+Last updated: 2026-12-08
 
 This is the living milestone and acceptance register for IG (AI Media Generation Control Plane). Update it when a milestone is planned, implemented, validated, released, deferred or superseded. Keep historical acceptance evidence distinct from plans and code-only completion. Detailed contracts and runbooks remain in their respective documents.
 
-## Current checkpoint — Nexus reference implementation
+## Current direction — legacy tenancy for faster MVP delivery (2026-12-08)
+
+**Owner decision: defer centralized Nexus tenancy indefinitely; it is not a dependency for SandcastleV2 / CastleWorld Studio MVP or IG media development.** The earlier Nexus reference remains a successful historical milestone, not the current operating mode.
+
+- IG uses IS for ordinary OIDC/SSO authentication and `NEXUS_TENANCY_MODE=legacy` for local tenant membership, roles and resource authorization. No separate Nexus verification or renewal is required for legacy users.
+- Restore explicitly approved local memberships for existing IS-linked users on the exact local tenant. Verify the issuer/subject and hostname-to-local-tenant mapping before writing `tenant_memberships`; use least privilege, preserve existing records, and keep self-registration policy unchanged. Do not substitute a Nexus UUID for the local tenant ID or automatically copy Nexus memberships.
+- Preserve existing Nexus code, additive schema, mappings, tests, runbooks, and accepted tag `ig-nexus-v1-validated` (reported published at `1ef61fb`). Retain #0003/#0003A preparation patches and IS handoffs for possible future resumption; do not integrate unaccepted renewal changes just to close the milestone.
+- Mode changes are an explicit operator decision, never an automatic fallback on authorization failure. Nexus-origin work already queued under enforce must be drained before a planned switch or quarantined/reconciled afterward; legacy workers must not resume those operations or duplicate billable submissions. Verify fresh ordinary login, local tenant/member/admin isolation, provider configuration and legacy-origin generation/continuations.
+- Next IG work: IG#0017 Wan duration investigation, then IG#0018 Seedance adapter, independent of Nexus renewal. SandcastleV2 application-specific tenancy decisions belong in its own repository and conversation.
+- Revisit centralized tenancy only after explicit reprioritization; no committed completion date. Preserve tenant and resource IDs and the ability to migrate deliberately later.
+
+## Historical checkpoint — Nexus reference implementation
 
 **PASS: live interactive centralized tenancy and image generation on IG Preview (owner acceptance, 2026-12-04).**
 
 - IG: `ig-rust.vercel.app`, branch `vercel-preview`, isolated Preview database and Blob storage.
-- IS: `auth.castleworld.app`; Consumer registry environment `staging`; IG governance `enforce`.
+- IS: `auth.castleworld.app`; Consumer registry environment `staging`; IG governance `enforce` at the time of acceptance (superseded as the active development mode on 2026-12-08).
 - Ordinary IS login, dedicated Consumer OAuth consent, ES256 private-key authentication, DPoP nonce challenge/retry, canonical tenant mapping, membership, entitlement and effective operation authorization have been exercised successfully.
 - Provider configuration and a successful image generation visible in IG Generations were reported by the owner.
 - IS native administration regression suite: 111/111 passed before its latest release. Earlier compatibility, membership, lifecycle and Consumer runtime suites also passed.
 - Live denial/revocation drills, long-running work, delegated service/editor authorization, and future IG Production acceptance remain separate gates. Do not equate the interactive reference implementation with complete retirement of legacy governance.
-- Preserve the accepted code checkpoint before renewal changes. Suggested annotated tag: `ig-nexus-v1-validated` (tag publication not yet verified).
+- Preserve the accepted code checkpoint before renewal changes. Annotated tag `ig-nexus-v1-validated` was reported published at `1ef61fb` by the #0003 audit; preserve it.
 
 ## Active priorities
 
@@ -22,16 +33,19 @@ This is the living milestone and acceptance register for IG (AI Media Generation
 | --- | --- | --- | --- |
 | IG-NEXUS#0001B–D | Consumer contract, OAuth integration, governance and provisioning | Implemented; live interactive path validated | Preserve the existing contracts and provisioning runbooks. |
 | IG-NEXUS#0002 / #0002A | Live centralized tenancy and credential-safe diagnostics | PASS — interactive Preview reference | Record live negative/revocation drills and worker coverage separately. |
-| IG-NEXUS#0003 | Automatic Consumer session continuation | Next — depends on IS renewal contract | IS to establish generic, secure renewal; IG to integrate server-side renewal without interrupting work. |
-| IG#0017 | Wan 3.0 duration investigation | Next after Nexus renewal; investigation only | Trace requested duration through UI, selection, job, worker, provider usage and actual MP4. Verify account quota separately; no paid probes without approval. |
+| IG-NEXUS#0003 | Automatic Consumer session continuation | Backlog — blocked on IS renewal contract | Preparation patch only; reported 618 backend passes / 53 skips and 82 non-browser frontend passes; native PostgreSQL/browser tests and hosted acceptance incomplete. |
+| IG-NEXUS#0003A | Authorization dependency audit and simplification | Audit complete; patch deferred | No existing check safely removable under v1; reported 621 backend passes / 53 skips and 82 frontend passes. Preserve audit and IS handoffs; hosted acceptance pending. |
+| IG-NEXUS#0004 | Transparent initial Consumer authorization | Backlog | Requires approved generic IS consent/session-reuse policy. |
+| IG-NEXUS#0005 | Unified single-request admission | Backlog | Requires versioned same-snapshot IS decision including authoritative role. |
+| IG#0017 | Wan 3.0 duration investigation | Next — investigation only | Trace requested duration through UI, selection, job, worker, provider usage and actual MP4. Verify account quota separately; no paid probes without approval. |
 | IG#0018 | BytePlus ModelArk Seedance adapter | Next after Wan investigation | Implement Seedance 2.5 via shared video contracts; verify exact model activation and capabilities, then hosted acceptance. |
-| TBD | Delegated service and embedded editor authorization | Pending IS delegation/actor-evidence contract | Preserve recipient, actor, tenant, operation and resource authorization; existing unsupported paths fail closed in enforce. |
+| TBD | Delegated service and embedded editor authorization | Nexus-specific replacement deferred; legacy contract retained | Preserve recipient, actor, tenant, operation and resource authorization; existing unsupported paths fail closed in enforce. |
 | IG-DEPLOY#0001 | Permanent Preview/Production separation | Preview operational; Production deferred | Provision `ig.castleworld.app` with separate client/key/DB/storage; consider a fresh Production DB while preserving old data for rollback. Verify queue isolation and migrations before release. |
-| TBD | Legacy tenancy retirement | Deferred | Only after accepted browser, worker, service/editor and revocation paths; preserve local resource IDs and application-specific permissions. |
+| TBD | Legacy tenancy retirement | Not planned under current direction | Legacy is the supported active development mode. Revisit only by explicit owner decision. |
 
-### IG-NEXUS#0003 — automatic renewal
+### IG-NEXUS#0003 — automatic renewal (deferred design)
 
-Current behavior: the resource-only Consumer profile issues an access token for at most 300 seconds; IG requires explicit reauthorization rather than accepting a refresh token. This interrupts active work.
+Historical enforce-mode behavior: the resource-only Consumer profile issues an access token for at most 300 seconds; IG requires explicit reauthorization rather than accepting a refresh token. This interrupts active work.
 
 Proposed direction (not an implemented protocol): prefer standard, session-bound, DPoP-protected rotating refresh credentials if the IS provider and credential registry support them safely. Initial consent remains explicit. Do not extend access-token lifetime or grant unrestricted offline access merely to improve UX.
 
@@ -50,7 +64,7 @@ Historical IDs are retained. Implemented means present in code/docs or reported 
 | --- | --- | --- |
 | IG#0000 | Immutable artifact storage keys and isolation | Implemented. |
 | IG#0001 | Delegated service access and generation idempotency | Implemented legacy contract; Nexus enforce delegation pending. |
-| IG#0002 | Durable asynchronous video recovery | Implemented; revalidate hosted video/continuation under Nexus. |
+| IG#0002 | Durable asynchronous video recovery | Implemented; prioritize hosted video/continuation under legacy; Nexus acceptance deferred. |
 | IG#0003 | Artifact library, provenance and typed references | Implemented. |
 | IG#0004 | Reference picker/upload and capability-aware inputs | Implemented. |
 | IG#0005 | ID-backed artifact mentions | Implemented. |
@@ -63,17 +77,17 @@ Historical IDs are retained. Implemented means present in code/docs or reported 
 | IG#0011 | Internal Python integration client | Implemented; align with future recipient-bound delegation. |
 | IG#0012 | Reusable ig-core package | Implemented. |
 | IG#0013 | Reusable queue/storage infrastructure | ig-queue and ig-storage present per package architecture documentation; verify both backend paths for changes. |
-| IG#0014 | Ordered media workflow contracts and coordinator | Implemented per current package architecture documentation; hosted workflow acceptance under Nexus remains pending. |
+| IG#0014 | Ordered media workflow contracts and coordinator | Implemented per current package architecture documentation; prioritize hosted workflow acceptance under legacy; Nexus acceptance deferred. |
 | IG#0015 | Speech/voice generation | OpenAI speech adapter documented in current README; additional providers/voice capabilities and hosted acceptance pending verification. |
 | IG#0016 | Kling video adapter | Implemented in Preview source (Kling registered in video provider registry); live generation acceptance not verified. |
-| IG#0017 | Wan 3.0 duration investigation | Planned after Nexus renewal. Reported inability to generate beyond 2 seconds; official API and existing catalog support 2–30 seconds without video input. Root cause unverified. |
+| IG#0017 | Wan 3.0 duration investigation | Next, independent of Nexus renewal. Reported inability to generate beyond 2 seconds; official API and existing catalog support 2–30 seconds without video input. Root cause unverified. |
 | IG#0018 | Seedance video adapter | Planned. BytePlus ModelArk Dreamina Seedance 2.5 first; verify exact model IDs, mode constraints, region/activation and safe artifact transport. |
 | TBD | Deterministic soundtrack/audio composition | Design/investigation backlog; non-generative trim, fades, gain, mix/duck, mux, immutable output and selective revisions; validate execution environment before implementation. |
 | TBD | Generic provider configuration UI | Deferred; retain shared backend configuration rules with provider-specific form extensions as needed. |
 
 ## IG#0017–0018 — video provider follow-up (2026-12-07)
 
-Sequence after Nexus refresh acceptance: investigate and correct Wan duration, then implement Seedance using the existing provider-neutral async video path. Read-only diagnosis and public API research may proceed in parallel; do not mix changes into the Nexus renewal branch.
+Current sequence: investigate and correct Wan duration, then implement Seedance using the existing provider-neutral async video path in legacy tenancy mode. Nexus refresh acceptance is no longer a prerequisite; do not mix changes into the deferred Nexus renewal branch.
 
 - Wan: trace selected duration, capability catalog, frontend request, persisted job selection, resolved worker request, provider parameters, provider output usage and inspected MP4 duration. Check model/region/workspace, actual account quota, and sanitized provider error codes. No documented 2-second free-tier per-request cap; Singapore free quota is 30 combined input/output seconds per official pricing. Do not assume quota is the cause. No automatic paid retry or provider submission without explicit operator approval.
 - Seedance: target official international BytePlus ModelArk API, initial Dreamina Seedance 2.5 text-to-video and first-frame image-to-video, MP4, native audio toggle where supported, exact documented controls. Prefer shared ig-core catalog/adapter contracts, ig-queue delivery and IG artifact ingestion. Add tenant-specific credentials and model selection; reuse existing UI/config services. Expand references, last-frame, editing and extension only after the basic path is accepted. Verify portrait/reference asset restrictions; do not publish private artifacts to bypass provider requirements. Preserve submitted task identity, bounded download, safe output host validation, and ambiguous-submission fencing. Validate mock contracts and installed wheels before hosted smoke tests.
@@ -81,7 +95,7 @@ Sequence after Nexus refresh acceptance: investigate and correct Wan duration, t
 
 ## Architectural and release rules
 
-- IS/Nexus owns shared identity, centralized tenant membership/lifecycle, entitlements and operation decisions; IG owns local application records, resource access, provider credentials, jobs, artifacts, workflow state and application-specific permissions. Never infer identity from email or canonical tenant mapping from a local ID.
+- IS owns shared identity and authentication. In active legacy mode, IG owns local tenant admission, membership and roles as well as application records, resource access, provider credentials, jobs, artifacts, workflow state and application-specific permissions. Nexus remains an optional deferred centralized authority under its separate enforce contract. Never infer identity from email or canonical tenant mapping from a local ID.
 - Reusable `ig-core`, `ig-queue`, and `ig-storage` remain independent of application ORM/auth; PostgreSQL is authoritative for durable work. Support local RQ and hosted Vercel Queue through the queue abstraction.
 - Lists use deterministic thumbnails; fetch original assets only on explicit open. No LLM-generated thumbnails.
 - Use shared media/provider contracts; creative story reasoning remains in the consuming application.
