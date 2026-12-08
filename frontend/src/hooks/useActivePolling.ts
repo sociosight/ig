@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
-import { ApiError, safeMessage } from "../api/client";
+import { isAccessBlocked, safeMessage } from "../api/client";
 import { POLL_INTERVAL_MS } from "../lib/generation";
 
 export function useActivePolling<T>(load: (signal: AbortSignal) => Promise<T>, shouldPoll: (value: T) => boolean, initial: T) {
@@ -24,7 +24,7 @@ export function useActivePolling<T>(load: (signal: AbortSignal) => Promise<T>, s
                 setError(null);
             } catch (error) {
                 if (controller.signal.aborted) return;
-                retry = !(error instanceof ApiError && error.status === 401);
+                retry = !isAccessBlocked(error);
                 setError(safeMessage(error instanceof Error ? error.message : null));
             } finally {
                 if (!controller.signal.aborted) setLoading(false);

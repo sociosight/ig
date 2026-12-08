@@ -4,7 +4,7 @@ import { sourceURL } from "./import-source.mjs";
 
 const { createGenerationLoader } = await import(sourceURL("api/generations.ts"));
 const { submitMedia, getMediaCapabilities } = await import(sourceURL("api/media.ts"));
-const { requestJSON, safeMessage } = await import(sourceURL("api/client.ts"));
+const { isAccessBlocked, requestJSON, safeMessage } = await import(sourceURL("api/client.ts"));
 const { getJobs } = await import(sourceURL("api/jobs.ts"));
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 function fakeFetch(t, handler) {
@@ -91,6 +91,35 @@ test("validation, authentication, HTML, network and credential-shaped errors are
     await assert.rejects(requestJSON("/v2/test"), /Unable to reach IG/);
     assert.equal(safeMessage("Authorization: private-error-canary", "safe"), "safe");
     assert.equal(safeMessage("Traceback (most recent call last)", "safe"), "safe");
+});
+
+test("Nexus failures keep distinct messages and a failed generation submission is never replayed", async t => {
+    const failures = [
+        [403, "NEXUS_REAUTHORIZATION_REQUIRED", /Confirm your workspace access/, true],
+        [403, "NEXUS_ACCESS_DENIED", /don’t have access/, true],
+        [503, "NEXUS_UNAVAILABLE", /temporarily unavailable/, false],
+    ];
+    let attempt = 0;
+    const draft = { media_type: "image", interface_level: "easy", intent: { description: "Unsaved prompt" } };
+    fakeFetch(t, (url, options) => {
+        assert.equal(url, "/v2/media/generations");
+        assert.equal(options.method, "POST");
+        assert.equal(JSON.parse(options.body).intent.description, "Unsaved prompt");
+        const [status, code] = failures[attempt++];
+        return json({ detail: { code, message: "Upstream detail must stay private" } }, status);
+    });
+    for (const [status, code, message, blocked] of failures) {
+        await assert.rejects(submitMedia(draft), error => error.status === status && error.code === code
+            && message.test(error.message) && !/Nexus|Consumer/.test(error.message) && isAccessBlocked(error) === blocked);
+    }
+    assert.equal(attempt, failures.length);
+    assert.equal(draft.intent.description, "Unsaved prompt");
+});
+
+test("generation result polling propagates a blocked Nexus credential from a job detail", async t => {
+    const job = { job_id: "j", capability: "video.generate", status: "waiting", created_at: "2026-01-01T00:00:00" };
+    fakeFetch(t, url => url === "/v2/jobs" ? json([job]) : json({ detail: { code: "NEXUS_REAUTHORIZATION_REQUIRED" } }, 403));
+    await assert.rejects(createGenerationLoader()(new AbortController().signal), isAccessBlocked);
 });
 
 test("invalid capability data is isolated from the independently usable Jobs API", async t => {

@@ -11,6 +11,26 @@ export class ApiError extends Error {
     }
 }
 
+export function nexusAccessIssue(status: number, code?: string) {
+    if (status === 403 && code === "NEXUS_REAUTHORIZATION_REQUIRED") return "reauthorization_required";
+    if (status === 403 && code === "NEXUS_ACCESS_DENIED") return "denied";
+    if (status === 503 && code === "NEXUS_UNAVAILABLE") return "unavailable";
+}
+
+export type NexusAccessIssue = NonNullable<ReturnType<typeof nexusAccessIssue>>;
+
+export const NEXUS_ACCESS_MESSAGES: Record<NexusAccessIssue, string> = {
+    reauthorization_required: "Confirm your workspace access to continue.",
+    denied: "You don’t have access to this workspace.",
+    unavailable: "Workspace access is temporarily unavailable. Try again shortly.",
+};
+
+export function isAccessBlocked(error: unknown): boolean {
+    if (!(error instanceof ApiError)) return false;
+    const issue = nexusAccessIssue(error.status, error.code);
+    return error.status === 401 || issue === "reauthorization_required" || issue === "denied";
+}
+
 export function safeMessage(value: unknown, fallback = "Request failed. Please try again."): string {
     if (typeof value !== "string" || !value.trim() || /<[a-z!/][^>]*>|Traceback \(|\n\s*(?:File |at )|authorization\s*[:=]|api[_ -]?key\s*[:=]|bearer\s+/i.test(value)) return fallback;
     return value.slice(0, 600);
@@ -46,8 +66,10 @@ export async function requestJSON<T>(url: string, options: RequestInit = {}): Pr
             detail = errorDetail(body);
             if (typeof body?.detail?.code === "string") code = body.detail.code;
         } catch { /* Do not display HTML error bodies. */ }
+        const nexusIssue = nexusAccessIssue(response.status, code);
         throw new ApiError(response.status, response.status === 401
             ? isEditorRequest() ? "Editor access expired or was revoked. Request a new editor launch." : "Your session has expired. Reload this page to sign in."
+            : nexusIssue ? NEXUS_ACCESS_MESSAGES[nexusIssue]
             : safeMessage(detail, `IG request failed (${response.status}). Please try again.`), code);
     }
     try { return await response.json() as T; }

@@ -1,7 +1,9 @@
 """Exercise the IG BFF through ASGI with a cryptographic IS protocol fixture."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 from time import time
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -68,6 +70,7 @@ class ProviderFixture:
         self.patch_claims = {}
         self.denied = self.outage = self.revoked = self.hidden = False
         self.role = "member"
+        self.membership_active = self.entitled = self.operation_enabled = True
         self.redirect_query = {}
         self.operations = []
         self.membership_overrides = {}
@@ -141,7 +144,7 @@ class ProviderFixture:
         actor = {"kind": "human", "issuer": ISSUER, "subject": SUBJECT}
         if method == "GET":
             self.case.assertEqual(url, f"{RESOURCE}/tenants/{TENANT}/membership")
-            if self.hidden:
+            if self.hidden or not self.membership_active or not self.entitled:
                 return Response({"code": "resource_not_available"}, 404)
             return Response({"tenantId": TENANT, "actor": actor,
                              "membership": {"role": self.role, "status": "active", "version": 1},
@@ -151,7 +154,7 @@ class ProviderFixture:
         self.case.assertEqual(json, {"tenantId": TENANT, "applicationId": APPLICATION, "operation": OPERATION})
         self.operations.append(json["operation"])
         now = utc_now()
-        if self.denied:
+        if self.denied or not self.operation_enabled:
             return Response({"allowed": False, "code": "access_denied",
                              "decisionId": "42345678-1234-4234-8234-123456789012"})
         return Response({"allowed": True, "code": "access_allowed", "tenantId": TENANT, "actor": actor,
@@ -287,6 +290,8 @@ class ConsumerIntegrationTests(MediaJobTestCase):
 
         now = utc_now()
         for overrides, reason in [
+            ({"caller": {"clientId": "another-consumer", "applicationId": APPLICATION, "environment": "staging"}},
+             "decision_caller_client_mismatch"),
             ({"caller": {"clientId": CLIENT, "applicationId": APPLICATION, "environment": "production"}},
              "decision_caller_environment_mismatch"),
             ({"membershipVersion": 2}, "decision_membership_version_mismatch"),
@@ -328,6 +333,61 @@ class ConsumerIntegrationTests(MediaJobTestCase):
         self.assertIn("decision_time_valid", [e["reason_code"] for e in events])
         self.assertEqual(events[-1]["reason_code"], "grant_replaced")
 
+    def test_effective_policy_rejections_never_use_the_local_membership(self):
+        self.provide_grant()
+        self.assertEqual(self.view().status_code, 200)
+        self.assertEqual(self.view("/v2/tenant/providers").status_code, 403)
+
+        for field, stage, reason in (
+            ("membership_active", "membership_http", "upstream_http_denied"),
+            ("entitled", "membership_http", "upstream_http_denied"),
+            ("operation_enabled", "decision_outcome", "decision_denied"),
+        ):
+            with self.subTest(policy=field), patch.object(self.provider, field, False):
+                response, records = self.logged_view()
+                self.assertEqual(response.json(), {"detail": {"code": "NEXUS_ACCESS_DENIED"}})
+                self.assertEqual((records[-1]["stage"], records[-1]["reason_code"]), (stage, reason))
+
+        self.provider.role = "admin"
+        self.assertEqual(self.view("/v2/tenant/providers").status_code, 200)
+
+    def test_concurrent_requests_each_obtain_a_fresh_tenant_decision(self):
+        self.provide_grant()
+        self.assertEqual(self.view().status_code, 200)
+        barrier = Barrier(3)
+
+        def overlap_at_membership(method, *args, **kwargs):
+            if method == "GET":
+                barrier.wait(timeout=10)
+            return self.provider.resource(method, *args, **kwargs)
+
+        self.resource_requests.side_effect = overlap_at_membership
+        routes = ("/v2/tenant", "/v2/jobs", "/v2/media/capabilities")
+        with ThreadPoolExecutor(max_workers=len(routes)) as pool:
+            self.assertEqual([response.status_code for response in pool.map(self.view, routes)], [200] * len(routes))
+        self.assertEqual(self.provider.operations, [OPERATION] * (1 + len(routes)))
+        self.assertEqual(self.exchange_requests.call_count, 2)
+
+    def test_inactive_local_session_prevents_request_and_worker_authorization(self):
+        from app.db.models import UserSession
+
+        self.provide_grant()
+        now = utc_now().replace(tzinfo=None)
+        for field in ("expires_at", "revoked_at"):
+            with self.subTest(field=field):
+                with self.sessions() as db, db.begin():
+                    session = db.get(UserSession, self.session_id)
+                    original = getattr(session, field)
+                    setattr(session, field, now - timedelta(seconds=1))
+                try:
+                    self.assertEqual(self.view().status_code, 401)
+                    with self.assertRaises(NexusDenied):
+                        authorize_work(self.sessions, WorkOrigin(self.session_id, TENANT), "tenant-one", "user-one")
+                finally:
+                    with self.sessions() as db, db.begin():
+                        setattr(db.get(UserSession, self.session_id), field, original)
+        self.resource_requests.assert_not_called()
+
     def test_flow_validates_state_browser_nonce_pkce_and_replay(self):
         state = self.start()
         self.assertEqual(self.callback("x" * 43).status_code, 400)
@@ -365,6 +425,26 @@ class ConsumerIntegrationTests(MediaJobTestCase):
                 self.assertEqual(self.callback(self.start()).status_code, 403)
         with self.sessions() as db:
             self.assertIsNone(db.get(NexusConsumerGrant, self.session_id))
+
+    def test_code_only_consumer_rejects_an_unsolicited_refresh_credential(self):
+        self.provide_grant()
+        with self.sessions() as db:
+            grant_id = db.get(NexusConsumerGrant, self.session_id).grant_id
+
+        def issue_with_refresh(*args, **kwargs):
+            response = self.provider.post(*args, **kwargs)
+            if response.status_code == 200:
+                response.value["refresh_token"] = "unsupported-fixture-credential"
+            return response
+
+        self.exchange_requests.side_effect = issue_with_refresh
+        rejected = self.callback(self.start())
+        self.assertEqual(rejected.status_code, 403)
+        self.assertNotIn("unsupported-fixture-credential", rejected.text)
+        with self.sessions() as db:
+            self.assertEqual(db.get(NexusConsumerGrant, self.session_id).grant_id, grant_id)
+        self.assertEqual(self.view().status_code, 200)
+        self.assertEqual(self.exchange_requests.call_count, 4)
 
     def test_reauthorization_expiry_cleanup_and_session_logout(self):
         self.provide_grant()

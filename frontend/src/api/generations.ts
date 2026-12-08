@@ -1,6 +1,6 @@
 import { getJob, getJobExecutions, getJobs } from "./jobs";
 import { getArtifact } from "./artifacts";
-import { ApiError, safeMessage } from "./client";
+import { isAccessBlocked, safeMessage } from "./client";
 import { executionArtifactId, generationMediaType, isActiveStatus, latestExecution, resultFromJob } from "../lib/generation";
 import type { Job, JobDetail } from "../types/Job";
 import type { GenerationResult } from "../types/media";
@@ -46,7 +46,7 @@ export function createGenerationLoader() {
                     results[index] = result;
                     if (terminal && (artifact || summary.status === "failed" || summary.status === "canceled")) completed.set(summary.job_id, result);
                 } catch (error) {
-                    if (signal.aborted || error instanceof ApiError && error.status === 401) throw error;
+                    if (signal.aborted || isAccessBlocked(error)) throw error;
                     results[index] = { ...resultFromJob(detail), error: safeMessage(error instanceof Error ? error.message : null, "Unable to load this result. Refresh to try again.") };
                 }
             }

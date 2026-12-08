@@ -9,28 +9,33 @@ import { WorkflowLab } from "./components/WorkflowLab";
 import { Jobs } from "./components/Jobs";
 import { Executions } from "./components/Executions";
 import { getCurrentUser, logout, type User } from "./api/auth";
-import { ApiError, safeMessage } from "./api/client";
+import { ApiError, NEXUS_ACCESS_MESSAGES, nexusAccessIssue, safeMessage, type NexusAccessIssue } from "./api/client";
 import { useGenerationFeed } from "./hooks/useGenerationFeed";
 
 function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<void> }) {
     const [view, setView] = useState<WorkspaceView>(() => workspaceView(window.location, window.history.state?.igView));
     const feed = useGenerationFeed();
+    const { refresh } = feed;
     const [admin, setAdmin] = useState(false);
-    const [nexusAccess, setNexusAccess] = useState<"required" | "authorized">();
+    const [nexusAccess, setNexusAccess] = useState<NexusAccessIssue | "authorized">();
+    const [authorizationOpened, setAuthorizationOpened] = useState(false);
+    const [accessCheck, setAccessCheck] = useState(0);
     useEffect(() => {
         const controller = new AbortController();
         void getTenantInfo(controller.signal).then(tenant => {
             if (controller.signal.aborted) return;
             setAdmin(tenant.membership?.role === "admin");
-            if (tenant.nexus_consumer) setNexusAccess("authorized");
+            setNexusAccess(tenant.nexus_consumer ? "authorized" : undefined);
+            if (accessCheck > 0) refresh();
         }).catch(error => {
-            if (!controller.signal.aborted && error instanceof ApiError
-                && error.status === 403 && error.code === "NEXUS_REAUTHORIZATION_REQUIRED") {
-                setNexusAccess("required");
-            }
+            if (controller.signal.aborted || !(error instanceof ApiError)) return;
+            const issue = nexusAccessIssue(error.status, error.code);
+            if (issue) setNexusAccess(issue);
+        }).finally(() => {
+            if (!controller.signal.aborted) setAuthorizationOpened(false);
         });
         return () => controller.abort();
-    }, []);
+    }, [accessCheck, refresh]);
     useEffect(() => {
         const restore = () => setView(workspaceView(window.location, window.history.state?.igView));
         window.addEventListener("popstate", restore);
@@ -55,14 +60,24 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
                 </div>
             </nav>
             <div className="user-menu"><div className="user-info"><strong>{user.name || user.email}</strong>{user.name && <span>{user.email}</span>}</div>
-                {nexusAccess && <form method="post" action="/v2/auth/nexus/authorize">
-                    <button type="submit" className="logout-button">
-                        {nexusAccess === "required" ? "Authorize Nexus access" : "Renew Nexus access"}
+                {(authorizationOpened || nexusAccess === "denied" || nexusAccess === "unavailable")
+                    && <button type="button" className="logout-button" onClick={() => setAccessCheck(value => value + 1)}>Check access</button>}
+                {(nexusAccess === "authorized" || nexusAccess === "reauthorization_required")
+                    && <form method="post" action="/v2/auth/nexus/authorize" target="_blank" rel="noopener" hidden={authorizationOpened}
+                        onSubmit={event => {
+                            if (authorizationOpened) event.preventDefault();
+                            else setAuthorizationOpened(true);
+                        }}>
+                    <button type="submit" className="logout-button" aria-label={nexusAccess === "reauthorization_required"
+                        ? "Confirm access in a new tab" : "Workspace access in a new tab"}>
+                        {nexusAccess === "reauthorization_required" ? "Confirm access" : "Workspace access"}
                     </button>
                 </form>}
                 <button className="logout-button" onClick={() => void onLogout()}>Sign out</button></div>
         </div></header>
         <main className="main">
+            {authorizationOpened ? <p role="status">Finish in the new tab, then check access here.</p>
+                : nexusAccess && nexusAccess !== "authorized" && <p role="alert" className="error">{NEXUS_ACCESS_MESSAGES[nexusAccess]}</p>}
             <section hidden={view !== "generate"}>
                 <GenerationLab results={feed.data.results} receipts={feed.receipts} loading={feed.loading} error={feed.error}
                     onRefresh={feed.refresh} onAccepted={feed.accepted} />
