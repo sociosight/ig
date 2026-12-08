@@ -330,6 +330,71 @@ class VideoSelectionTests(VideoTestCase):
 
 
 class VideoLifecycleTests(VideoTestCase):
+    def test_wan_duration_survives_job_worker_continuation_and_mp4_inspection(self):
+        from tests.test_artifact_previews import encoded_video
+
+        fixture_dir = Path(self.enterContext(TemporaryDirectory()))
+        first_frame = self.image_reference()
+        self.http.side_effect = None
+        input_modes = ([], [{"artifact_id": first_frame, "role": "first_frame"}])
+        for references in input_modes:
+            for invalid_duration in (1, 31):
+                response = self.submit_video(output={"duration_seconds": invalid_duration}, references=references)
+                self.assertEqual(response.status_code, 400, response.text)
+        self.queue.enqueue.assert_not_called()
+        self.http.assert_not_called()
+
+        for duration in (2, 5, 10, 15, 30):
+            exact_mp4 = encoded_video(fixture_dir / f"duration-{duration}.mp4", duration)
+            for references in input_modes:
+                with self.subTest(duration=duration, first_frame=bool(references)):
+                    # Inspect the stream separately when it disagrees with billed usage.
+                    measured_seconds = 2 if duration == 10 and references else duration
+                    mp4 = exact_mp4 if measured_seconds == duration else encoded_video(
+                        fixture_dir / "unexpectedly-short.mp4", measured_seconds)
+                    self.http.reset_mock()
+                    response = self.submit_video(
+                        output={"duration_seconds": duration, "resolution": "480p", "aspect_ratio": "16:9"},
+                        references=references,
+                    )
+                    self.assertEqual(response.status_code, 202, response.text)
+                    job_id = response.json()["job_id"]
+                    with self.sessions() as db:
+                        job = db.scalar(select(Job).where(Job.job_id == job_id))
+                        self.assertEqual(job.input_json["request"]["output"]["duration_seconds"], duration)
+                        self.assertEqual(job.input_json["selection"], {"provider": "alibaba", "model": "wan3.0-video"})
+                    self.http.return_value = operation_response()
+                    execute_job(job_id)
+                    submitted = self.http.call_args.kwargs["json"]
+                    self.assertEqual(submitted["parameters"]["duration"], duration)
+                    self.assertEqual(submitted["parameters"]["resolution"], "480P")
+                    self.assertEqual(bool(submitted["input"].get("media")), bool(references))
+                    if references:
+                        self.assertEqual(submitted["input"]["media"][0]["type"], "first_frame")
+                    with self.sessions() as db:
+                        execution = db.scalar(select(Execution).where(Execution.job_id == job_id))
+                        token = execution.metadata_json["continuation"]["id"]
+                        checkpoint = execution.metadata_json["provider_operation"]
+                        self.assertEqual(checkpoint["operation_id"], TASK_ID)
+                        self.assertEqual(checkpoint["metadata"]["output"]["duration_seconds"], duration)
+
+                    completed = operation_response("SUCCEEDED", video_url=TEMP_VIDEO_URL)
+                    completed.body["usage"]["output_video_duration"] = duration
+                    self.http.return_value = completed
+                    self.download.return_value = HTTPResponse(chunks=[mp4])
+                    self.store.iter_bytes.return_value = [mp4]
+                    continue_job(job_id, token)
+                    self.assertEqual([call.args[0] for call in self.http.call_args_list], ["POST", "GET"])
+                    self.assertTrue(self.http.call_args.args[1].endswith(f"/tasks/{TASK_ID}"))
+                    with self.sessions() as db:
+                        execution = db.scalar(select(Execution).where(Execution.job_id == job_id))
+                        self.assertEqual(execution.status, "completed")
+                        artifact = db.get(Artifact, execution.metadata_json["artifact_id"])
+                        self.assertEqual(artifact.metadata_json["output"]["duration_seconds"], duration)
+                        self.assertEqual(artifact.metadata_json["provider_metadata"]["usage"]["duration_seconds"], duration)
+                        self.assertAlmostEqual(artifact.duration_seconds, measured_seconds, places=3)
+                        self.assertEqual(artifact.size_bytes, len(mp4))
+
     def test_http_to_job_pending_poll_and_one_private_video_artifact(self):
         job_id, execution_id, token = self.start_video()
         for native_state in ("PENDING", "RUNNING"):

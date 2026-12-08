@@ -2,6 +2,8 @@
 from ig_core.media.technical import TechnicalCapabilities, ExecutionBehavior, ReferenceInputSlot
 
 import base64
+import json
+import logging
 import re
 import time
 from urllib.parse import urlparse, quote
@@ -22,6 +24,39 @@ MAX_VIDEO_BYTES = 100 * 1024 * 1024
 DOWNLOAD_DEADLINE_SECONDS = 60
 API_TIMEOUT = (5, 20)
 DOWNLOAD_TIMEOUT = (5, 10)
+MAX_ERROR_JSON_BYTES = 16 * 1024
+logger = logging.getLogger(__name__)
+
+ERROR_CATEGORIES = {
+    "InvalidParameter": "parameters",
+    "invalid_request": "parameters",
+    "InvalidApiKey": "authentication",
+    "invalid_api_key": "authentication",
+    "AccessDenied": "access",
+    "access_denied": "access",
+    "Arrearage": "balance",
+    "ModelNotFound": "model",
+    "Throttling.AllocationQuota": "quota",
+    "insufficient_quota": "quota",
+    "Throttling.RateQuota": "rate_limit",
+    "InternalError": "transient",
+    "ServiceUnavailable": "transient",
+}
+TASK_STATES = {"PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELED", "UNKNOWN"}
+
+
+def _provider_uuid(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
+        return value
+
+
+def _diagnostic_error_body(response):
+    try:
+        if len(response.content) <= MAX_ERROR_JSON_BYTES:
+            return response.json()
+    except (ValueError, requests.RequestException):
+        pass
+    return None
 
 
 class AlibabaWanVideoProvider(VideoProviderAdapter):
@@ -77,28 +112,58 @@ class AlibabaWanVideoProvider(VideoProviderAdapter):
             raise VideoProviderError("Video provider returned an invalid operation identifier")
         return value
 
-    def _api(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def _api(self, method: str, path: str, payload: dict | None = None, *, operation_id: str | None = None) -> dict:
         headers = {"Authorization": f"Bearer {self.api_key}"}
         if method == "POST":
             headers.update({"Content-Type": "application/json", "X-DashScope-Async": "enable"})
+        status = None
         try:
             with requests.request(
                 method, self.base_url + path, headers=headers, json=payload,
                 timeout=API_TIMEOUT, allow_redirects=False,
             ) as response:
-                if response.status_code in (400, 401, 403, 404, 422):
+                status = response.status_code
+                if status != 200 and logger.isEnabledFor(logging.INFO):
+                    self._log_response(method, status, payload, _diagnostic_error_body(response), operation_id)
+                if status in (400, 401, 403, 404, 422):
                     raise VideoProviderTerminalError("Video provider rejected the request")
-                if response.status_code != 200:
+                if status != 200:
                     raise VideoProviderError("Video provider HTTP request failed")
                 body = response.json()
         except (requests.RequestException, ValueError):
+            self._log_response(method, status, payload, None, operation_id)
             # Do not retain raw error text, URLs, response bodies or headers.
             raise VideoProviderError("Video provider HTTP response unavailable") from None
+        self._log_response(method, status, payload, body, operation_id)
         if not isinstance(body, dict):
             raise VideoProviderError("Video provider returned an invalid response")
         if body.get("code"):
             raise VideoProviderTerminalError("Video provider rejected the operation")
         return body
+
+    def _log_response(self, method, status, payload, body, operation_id):
+        if not logger.isEnabledFor(logging.INFO):
+            return
+        body = body if isinstance(body, dict) else {}
+        output = body.get("output")
+        output = output if isinstance(output, dict) else {}
+        error = next((code for code in (body.get("code"), output.get("code"))
+                      if isinstance(code, str) and code in ERROR_CATEGORIES), None)
+        task_status = output.get("task_status")
+        parameters = payload["parameters"] if payload else {}
+        logger.info("video.wan.response %s", json.dumps({
+            "phase": "submit" if method == "POST" else "poll",
+            "http_status": status,
+            "provider_error_code": error,
+            "error_category": ERROR_CATEGORIES.get(error),
+            "provider_request_id": _provider_uuid(body.get("request_id")),
+            "provider_task_id": _provider_uuid(operation_id or output.get("task_id")),
+            "provider_task_status": task_status if isinstance(task_status, str) and task_status in TASK_STATES else None,
+            "requested_model": self.model,
+            "requested_duration_seconds": parameters.get("duration"),
+            "requested_resolution": parameters.get("resolution"),
+            "usage": self._metadata(body).get("usage", {}),
+        }, separators=(",", ":")))
 
     @staticmethod
     def _metadata(body: dict) -> dict:
@@ -144,7 +209,7 @@ class AlibabaWanVideoProvider(VideoProviderAdapter):
 
     def poll(self, operation_id: str, checkpoint: dict) -> VideoProviderPending | VideoProviderCompleted:
         operation_id = self._identifier(operation_id)
-        body = self._api("GET", f"/api/v1/tasks/{quote(operation_id, safe='')}")
+        body = self._api("GET", f"/api/v1/tasks/{quote(operation_id, safe='')}", operation_id=operation_id)
         output = body.get("output") or {}
         if not isinstance(output, dict) or output.get("task_id") != operation_id:
             raise VideoProviderError("Video provider operation identity mismatch")

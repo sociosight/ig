@@ -119,6 +119,36 @@ class AlibabaAdapterTests(unittest.TestCase):
         self.assertNotIn(TEST_KEY, str(error.exception))
         self.assertIsNone(error.exception.__cause__)
 
+    def test_response_diagnostics_distinguish_quota_and_parameters_without_raw_data(self):
+        for status, code, category in (
+            (429, "Throttling.AllocationQuota", "quota"),
+            (400, "InvalidParameter", "parameters"),
+            (403, "Arrearage", "balance"),
+            (401, "InvalidApiKey", "authentication"),
+            (404, "ModelNotFound", "model"),
+            (503, "ServiceUnavailable", "transient"),
+            (400, TEST_KEY, None),
+        ):
+            with self.subTest(status=status, category=category):
+                self.http.reset_mock()
+                self.http.return_value = HTTPResponse({
+                    "code": code, "request_id": REQUEST_ID, "message": TEST_KEY, "video_url": TEMP_VIDEO_URL,
+                }, status=status)
+                with self.assertLogs("ig_core.providers.alibaba.video", "INFO") as logs:
+                    with self.assertRaises(VideoProviderError):
+                        self.adapter.submit(self.request())
+                self.http.assert_called_once()
+                message = logs.records[0].getMessage()
+                fields = json.loads(message.removeprefix("video.wan.response "))
+                self.assertEqual(fields["http_status"], status)
+                self.assertEqual(fields["provider_request_id"], REQUEST_ID)
+                self.assertEqual(fields["requested_model"], "wan3.0-video")
+                self.assertEqual(fields["requested_duration_seconds"], self.request().duration_seconds)
+                self.assertEqual(fields["error_category"], category)
+                self.assertEqual(fields["provider_error_code"], code if category else None)
+                self.assertNotIn(TEST_KEY, message)
+                self.assertNotIn(TEMP_VIDEO_URL, message)
+
     def test_download_cap_applies_to_declared_and_actual_bytes(self):
         self.http.return_value = operation_response("SUCCEEDED", video_url=TEMP_VIDEO_URL)
         for response in (

@@ -1,3 +1,5 @@
+import json
+
 MP4 = b"\x00\x00\x00\x18ftypisom" + b"test-video" * 8
 TASK_ID = "task-123"
 REQUEST_ID = "12345678-1234-1234-1234-123456789abc"
@@ -25,6 +27,8 @@ class HTTPResponse:
 
     @property
     def content(self):
+        if self.body is not None:
+            return json.dumps(self.body).encode()
         raise AssertionError("Video downloads must be incremental")
 
     def iter_content(self, chunk_size):

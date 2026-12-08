@@ -56,7 +56,8 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
         checkingSelection.current?.abort();
         setEligibility(null);
         setSelectionError("");
-        setForm(previous => ({ ...(!editor && capabilities ? resolveLabForm(capabilities, previous).values : previous), ...patch }));
+        setForm(previous => ({ ...(!editor && capabilities ? resolveLabForm(capabilities, previous).values : previous),
+            duration: previous.duration, ...patch }));
     }
     function requestForSubmission(catalog: MediaCapabilities): MediaGenerationRequest {
         const request = buildMediaRequest(catalog, form);
@@ -106,7 +107,7 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
         {capError && <div className="error" role="alert">{capError} You can still use Jobs and Executions.</div>}
         {editor && !draftTouched && editor.draftErrors.map(message => <p key={message} role="alert" className="error">{message}</p>)}
         {preservedErrors.map(message => <p key={message} role="alert" className="error">{message}</p>)}
-        {editor && preservedErrors.length > 0 && <p className="lab-help">Preserved selection: {form.media} · {form.provider || "Auto provider"} · {form.model || "Auto model"} · {form.aspect} · {form.resolution} {form.duration !== null ? `· ${form.duration}s` : ""}</p>}
+        {editor && preservedErrors.length > 0 && <p className="lab-help">Preserved selection: {form.media} · {form.provider || "Auto provider"} · {form.model || "Auto model"} · {form.aspect} · {form.resolution} {form.duration != null ? `· ${form.duration}s` : ""}</p>}
         {!capLoading && !capError && resolved && capabilities && <form className="lab-form" onSubmit={generate}>
             <fieldset disabled={submitting || editor?.policy.model_switching === false} className="lab-fieldset"><legend>Mode</legend><div className="lab-segments">
                 {(Object.keys(capabilities.interface_levels).filter(mode => ["easy", "medium", "hard"].includes(mode)) as InterfaceLevel[]).map(mode => <button type="button" key={mode}
@@ -116,7 +117,7 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                 <fieldset disabled={submitting} className="lab-fieldset"><legend>Media</legend><div className="lab-segments">
                     {capabilities.media_types.filter(media => media.id === "image" || media.id === "video" || (media.id === "audio" && resolved.mediaOptions.includes(media))).map(media => <button type="button" key={media.id}
                         disabled={!resolved.mediaOptions.includes(media)} aria-pressed={resolved.values.media === media.id}
-                        onClick={() => update({ media: media.id as MediaType, provider: "", model: "", aspect: "", resolution: "", duration: null, audio: false, count: null,
+                        onClick={() => update({ media: media.id as MediaType, provider: "", model: "", aspect: "", resolution: "", duration: undefined, audio: false, count: null,
                             ...(media.id === "audio" ? { references: [], mentions: [] } : {}) })}>
                         {humanize(media.id)}{!resolved.mediaOptions.includes(media) ? " · unavailable" : ""}</button>)}
                 </div></fieldset>

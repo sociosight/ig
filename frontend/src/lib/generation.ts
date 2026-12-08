@@ -32,12 +32,12 @@ export interface LabForm {
     references: Attachment[];
     mode: InterfaceLevel; media: MediaType; prompt: string; purpose: string;
     provider: string; model: string; aspect: string; quality: string; style: string;
-    resolution: string; duration: number | null; audio: boolean; count: number | null;
+    resolution: string; duration?: number | null; audio: boolean; count: number | null;
 }
 export const INITIAL_FORM: LabForm = {
     mentions: [], references: [],
     mode: "easy", media: "image", prompt: "", purpose: "general", provider: "", model: "",
-    aspect: "", quality: "", style: "", resolution: "", duration: null, audio: false, count: null,
+    aspect: "", quality: "", style: "", resolution: "", audio: false, count: null,
 };
 
 export function eligibleModels(media: MediaCapability, mode: InterfaceLevel): MediaModel[] {
@@ -75,6 +75,14 @@ function bounded(value: number | null, range: { min: number; max: number } | nul
     return range ? Math.max(range.min, Math.min(range.max, Number.isFinite(value) && value !== null ? Math.round(value) : range.min)) : null;
 }
 
+function videoDurationError(value: number | null, range: { min: number; max: number } | null, explicit: boolean) {
+    if (!range) return explicit ? "Choose a model that supports a video duration." : null;
+    if (value === null || !Number.isInteger(value) || value < range.min || value > range.max) {
+        return `Enter a whole number between ${range.min} and ${range.max} seconds.`;
+    }
+    return null;
+}
+
 export function resolveLabForm(capabilities: MediaCapabilities, form: LabForm) {
     const mediaOptions = availableMedia(capabilities, form.mode);
     const media = mediaOptions.find(item => item.id === form.media) ?? mediaOptions[0];
@@ -93,6 +101,11 @@ export function resolveLabForm(capabilities: MediaCapabilities, form: LabForm) {
     const speechProvider = provider ?? media?.providers.find(item => item.id === media.default_provider);
     const speech = media?.id === "audio" ? (selectedModel ?? speechProvider?.models.find(
         model => model.id === speechProvider.default_model && model.available))?.speech : undefined;
+    const durationRange = controls?.duration_seconds ?? null;
+    // Undefined is an untouched choice. Null is an empty field while editing.
+    const duration = durationRange ? (form.duration === undefined ? bounded(5, durationRange) : form.duration) : null;
+    const durationError = media?.id === "video"
+        ? videoDurationError(duration, durationRange, form.duration != null) : null;
     const values = { ...form, media: (media?.id ?? form.media) as MediaType,
         provider: provider?.id ?? "", model: selectedModel?.id ?? "",
         purpose: choice(form.purpose, media?.purposes ?? [], "general"),
@@ -100,10 +113,10 @@ export function resolveLabForm(capabilities: MediaCapabilities, form: LabForm) {
         quality: choice(form.quality, controls?.quality_profiles ?? [], "standard"),
         style: choice(form.style, controls?.styles ?? [], "auto"),
         resolution: choice(form.resolution, controls?.resolutions ?? []),
-        duration: bounded(form.duration, controls?.duration_seconds ?? null),
+        duration,
         count: bounded(form.count, controls?.count ?? null), audio: !!controls?.audio && (form.audio || !!controls.native_audio_required),
     };
-    return { mediaOptions, media, providers, provider, models, controls, values, referenceSlots, speech,
+    return { mediaOptions, media, providers, provider, models, controls, values, referenceSlots, speech, durationError,
         usable: !!media && !!controls && (!!selectedModel || validDefault) && (media.id !== "audio" || !!speech) };
 }
 
@@ -115,8 +128,9 @@ export function resolveSpeechOptions(capabilities: SpeechCapabilities, options?:
 }
 
 export function buildMediaRequest(capabilities: MediaCapabilities, form: LabForm): MediaGenerationRequest {
-    const { values, usable, controls, referenceSlots, speech } = resolveLabForm(capabilities, form);
+    const { values, usable, controls, referenceSlots, speech, durationError } = resolveLabForm(capabilities, form);
     if (!usable) throw new Error("Choose an available media type and a supported model or default.");
+    if (durationError) throw new Error(durationError);
     if (!values.prompt.trim()) throw new Error("Describe what you want to generate.");
     const errors = referenceErrors(form.references, referenceSlots);
     if (errors.length) throw new Error(errors[0]);

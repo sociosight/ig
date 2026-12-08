@@ -48,14 +48,52 @@ test("unavailable defaults require a supported explicit model", () => {
     assert.throws(() => buildMediaRequest(caps, form({ mode: "hard", provider: "beta" })), /available/);
     assert.equal(buildMediaRequest(caps, form({ mode: "hard", provider: "beta", model: "b" })).advanced.model, "b");
 });
-test("video starts at discovered minimum duration, first resolution, and audio off", () => {
-    const request = buildMediaRequest(capabilities(), form({ media: "video", purpose: "thumbnail" }));
-    assert.deepEqual(request.output, { aspect_ratio: "16:9", audio: false, resolution: "480p", duration_seconds: 2 });
-    assert.equal(request.advanced, undefined);
+test("video starts at five seconds bounded by available models", () => {
+    const caps = capabilities();
+    const draft = form({ media: "video", purpose: "thumbnail" });
+    assert.deepEqual(buildMediaRequest(caps, draft).output,
+        { aspect_ratio: "16:9", audio: false, resolution: "480p", duration_seconds: 5 });
+    const video = caps.media_types[1].providers[0].models[0];
+    video.capabilities.duration_seconds = { min: 2, max: 4 };
+    assert.equal(buildMediaRequest(caps, draft).output.duration_seconds, 4);
 });
-test("controls clamp to capabilities and unsupported choices reset", () => {
-    const request = buildMediaRequest(capabilities(), form({ media: "video", aspect: "unsupported", resolution: "unsupported", duration: 900 }));
-    assert.equal(request.output.duration_seconds, 30); assert.equal(request.output.resolution, "480p"); assert.equal(request.output.aspect_ratio, "16:9");
+test("incomplete or invalid duration remains visible and cannot be silently submitted", () => {
+    const caps = capabilities();
+    for (const duration of [null, 1, 31, 2.5]) {
+        const draft = form({ media: "video", duration });
+        assert.equal(resolveLabForm(caps, draft).values.duration, duration);
+        assert.throws(() => buildMediaRequest(caps, draft), /between 2 and 30 seconds/);
+    }
+});
+test("explicit Wan durations survive mode, model, references and capability refresh", () => {
+    const caps = capabilities();
+    const video = caps.media_types[1];
+    const slot = { name: "first_frame", roles: ["first_frame"], media_types: ["image"],
+        mime_types: ["image/png"], min_count: 0, max_count: 1, max_bytes: 1024, strengths: [] };
+    const wan = video.providers[0].models[0];
+    wan.technical = { reference_inputs: [slot] };
+    wan.capabilities.max_references = 1;
+    const reference = { artifact_id: "fixture-frame", role: "first_frame",
+        artifact: { artifact_id: "fixture-frame", media_type: "image", mime_type: "image/png", size_bytes: 64 } };
+    for (const mode of ["easy", "medium", "hard"]) {
+        for (const duration of [2, 5, 10, 15, 30]) {
+            const draft = form({ media: "video", mode, duration, provider: "motion", model: "v" });
+            for (const references of [[], [reference]]) {
+                const request = buildMediaRequest(structuredClone(caps), { ...draft, references });
+                assert.equal(request.output.duration_seconds, duration);
+                assert.equal(request.references?.length ?? 0, references.length);
+            }
+        }
+    }
+    const other = { ...model("other-video", { ...wan.capabilities, duration_seconds: { min: 5, max: 20 } }), technical: wan.technical };
+    video.providers.push(provider("other", [other]));
+    const draft = form({ media: "video", mode: "hard", duration: 15, provider: "other", model: "other-video" });
+    assert.equal(buildMediaRequest(caps, draft).output.duration_seconds, 15);
+    assert.equal(buildMediaRequest(caps, { ...draft, provider: "motion", model: "v" }).output.duration_seconds, 15);
+    const invalid = { ...draft, duration: 30 };
+    assert.equal(resolveLabForm(caps, invalid).values.duration, 30);
+    assert.throws(() => buildMediaRequest(caps, invalid), /between 5 and 20 seconds/);
+    assert.equal(buildMediaRequest(caps, { ...invalid, provider: "motion", model: "v" }).output.duration_seconds, 30);
 });
 test("switching media never submits a provider or model from the other media type", () => {
     const request = buildMediaRequest(capabilities(), form({ mode: "hard", media: "video", provider: "beta", model: "b" }));
@@ -148,7 +186,7 @@ test("a discovered native-audio video model sends its required audio and support
     const resolved = resolveLabForm(caps, draft);
     assert.equal(resolved.controls.native_audio_required, true);
     assert.deepEqual(buildMediaRequest(caps, draft).output, {
-        aspect_ratio: "21:9", audio: true, resolution: "4k", duration_seconds: 3,
+        aspect_ratio: "21:9", audio: true, resolution: "4k", duration_seconds: 5,
     });
     assert.equal(buildMediaRequest(caps, form({ media: "video", audio: false })).output.audio, false);
 });
