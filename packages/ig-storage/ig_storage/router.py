@@ -1,6 +1,6 @@
 from collections.abc import Callable, Iterator, Mapping
 
-from .contracts import ObjectStore, PutResultMixin
+from .contracts import ByteRange, ObjectStore, PutResultMixin
 from .result import ObjectStat
 from .locator import parse_locator
 
@@ -43,6 +43,9 @@ class StorageRouter(PutResultMixin):
 
     def iter_bytes(self, storage_uri: str, *, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
         return self.store_for_locator(storage_uri).iter_bytes(storage_uri, chunk_size=chunk_size)
+
+    def iter_range(self, storage_uri: str, byte_range: ByteRange, *, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
+        return self.store_for_locator(storage_uri).iter_range(storage_uri, byte_range, chunk_size=chunk_size)
 
     def delete(self, storage_uri: str) -> None:
         self.store_for_locator(storage_uri).delete(storage_uri)

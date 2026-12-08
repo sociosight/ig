@@ -6,7 +6,9 @@ from urllib.parse import urlparse
 
 import requests
 
+from ..contracts import ByteRange
 from ..locator import is_drive_id
+from .http_range import iter_range_response
 
 API = "https://www.googleapis.com/drive/v3"
 UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
@@ -142,6 +144,17 @@ class DriveClient:
         try:
             yield from response.iter_content(chunk_size=chunk_size)
         except requests.RequestException:
+            raise DriveError() from None
+        finally:
+            response.close()
+
+    def iter_range(self, file_id: str, byte_range: ByteRange, chunk_size: int):
+        response = self.request("GET", API + "/files/" + valid_id(file_id), allowed=(206,),
+            params={"alt": "media"}, stream=True,
+            headers={"Range": byte_range.request_header, "Accept-Encoding": "identity"})
+        try:
+            yield from iter_range_response(response, byte_range, chunk_size)
+        except (requests.RequestException, RuntimeError):
             raise DriveError() from None
         finally:
             response.close()

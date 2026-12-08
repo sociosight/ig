@@ -4,7 +4,7 @@ from typing import Protocol
 
 from .drive_client import DriveError, valid_id
 from ..config import GoogleDriveConfig
-from ..contracts import PutResultMixin, StorageCapabilities, validate_chunk_size
+from ..contracts import ByteRange, PutResultMixin, StorageCapabilities, validate_chunk_size
 from ..locator import parse_locator
 from ..result import Checksum, ObjectStat
 
@@ -13,6 +13,7 @@ class DriveRuntime(Protocol):
     def upload(self, folder_id: str, filename: str, data: bytes) -> str: ...
     def stat(self, file_id: str) -> Mapping[str, object]: ...
     def iter_bytes(self, file_id: str, chunk_size: int) -> Iterator[bytes]: ...
+    def iter_range(self, file_id: str, byte_range: ByteRange, chunk_size: int) -> Iterator[bytes]: ...
     def delete(self, file_id: str) -> None: ...
 
 
@@ -75,6 +76,10 @@ class GoogleDriveStore(PutResultMixin):
     def iter_bytes(self, storage_uri: str, *, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
         validate_chunk_size(chunk_size)
         yield from self.client.iter_bytes(self._file_id(storage_uri), chunk_size)
+
+    def iter_range(self, storage_uri: str, byte_range: ByteRange, *, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
+        validate_chunk_size(chunk_size)
+        yield from self.client.iter_range(self._file_id(storage_uri), byte_range, chunk_size)
 
     def delete(self, storage_uri: str) -> None:
         self.client.delete(self._file_id(storage_uri))

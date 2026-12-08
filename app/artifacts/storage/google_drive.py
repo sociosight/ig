@@ -67,6 +67,11 @@ class GoogleDriveArtifactStore(PutResultMixin):
         with self._configured_store(identity) as store:
             yield from store.iter_bytes(storage_uri, chunk_size=chunk_size)
 
+    def iter_range(self, storage_uri, byte_range, *, chunk_size=64 * 1024):
+        identity, _ = parse_locator(storage_uri)
+        with self._configured_store(identity) as store:
+            yield from store.iter_range(storage_uri, byte_range, chunk_size=chunk_size)
+
     def delete(self, storage_uri):
         identity, _ = parse_locator(storage_uri)
         with self._configured_store(identity) as store:

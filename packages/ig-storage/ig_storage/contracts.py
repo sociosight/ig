@@ -12,6 +12,30 @@ class StorageCapabilities:
     provider_checksum: bool
 
 
+@dataclass(frozen=True)
+class ByteRange:
+    """A nonempty half-open slice of a known-size object."""
+    start: int
+    stop: int
+    total: int
+
+    def __post_init__(self):
+        if not 0 <= self.start < self.stop <= self.total:
+            raise ValueError("Invalid storage byte range")
+
+    @property
+    def length(self) -> int:
+        return self.stop - self.start
+
+    @property
+    def request_header(self) -> str:
+        return f"bytes={self.start}-{self.stop - 1}"
+
+    @property
+    def content_range(self) -> str:
+        return f"bytes {self.start}-{self.stop - 1}/{self.total}"
+
+
 class ByteStore(Protocol):
     def put_bytes(self, *, filename: str, data: bytes) -> str: ...
     def exists(self, storage_uri: str) -> bool: ...
@@ -26,6 +50,8 @@ class ObjectStore(ByteStore, Protocol):
     def put(self, *, filename: str, data: bytes) -> StoredObject: ...
 
     def stat(self, storage_uri: str) -> ObjectStat | None: ...
+
+    def iter_range(self, storage_uri: str, byte_range: ByteRange, *, chunk_size: int = 64 * 1024) -> Iterator[bytes]: ...
 
 
 class PutResultMixin:

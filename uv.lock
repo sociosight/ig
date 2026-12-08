@@ -462,7 +462,7 @@ requires-dist = [
 
 [[package]]
 name = "ig-core"
-version = "0.2.1"
+version = "0.2.2"
 source = { directory = "packages/ig-core" }
 dependencies = [
     { name = "av" },
@@ -504,7 +504,7 @@ requires-dist = [
 
 [[package]]
 name = "ig-storage"
-version = "0.1.0"
+version = "0.1.1"
 source = { directory = "packages/ig-storage" }
 dependencies = [
     { name = "requests" },

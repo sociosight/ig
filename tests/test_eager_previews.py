@@ -37,7 +37,7 @@ class EagerImageTests(contracts.ImageExecutionTestCase):
             return job_id, artifact.artifact_id, artifact.storage_uri
 
     def test_generated_image_ready_before_list_and_get_without_processing(self):
-        with patch("app.artifacts.previews.subprocess.Popen", side_effect=AssertionError("Pillow must run inline")):
+        with patch("ig_core.artifacts.decoder.subprocess.Popen", side_effect=AssertionError("Pillow must run inline")):
             job_id, artifact_id, uri = self.generate()
         with self.sessions() as db:
             self.assertEqual(db.get(ArtifactPreview, (artifact_id, "thumbnail", 1)).status, "ready")

@@ -1,18 +1,27 @@
 """Best-effort bounded ingest metadata; never decode media during listing."""
 from hashlib import sha256
 from io import BytesIO
-import json
+import logging
 import math
-import os
 from pathlib import Path
-import signal
-import subprocess
-import sys
 from tempfile import TemporaryDirectory
 import warnings
 import wave
 
+from ig_core.artifacts.decoder import DecoderFailure, run_video_decoder
 from ig_core.artifacts.preview_policy import MAX_PIXELS, MAX_DIMENSION, MAX_VIDEO_BYTES
+
+
+logger = logging.getLogger(__name__)
+
+
+def inspect_video_file(source: Path) -> dict:
+    metadata = run_video_decoder("metadata", source, source.with_name("unused"), timeout=5)
+    if (0 < metadata["width"] <= MAX_DIMENSION and 0 < metadata["height"] <= MAX_DIMENSION
+        and metadata["width"] * metadata["height"] <= MAX_PIXELS
+        and all(math.isfinite(metadata[key]) and metadata[key] > 0 for key in ("duration_seconds", "fps"))):
+        return {key: metadata[key] for key in ("width", "height", "duration_seconds", "fps")}
+    raise ValueError("Invalid media timing or dimensions")
 
 
 def inspect_media(data: bytes, media_type: str) -> dict:
@@ -35,24 +44,12 @@ def inspect_media(data: bytes, media_type: str) -> dict:
             with TemporaryDirectory(prefix="ig-probe-") as directory:
                 source = Path(directory) / "source.bin"
                 source.write_bytes(data)
-                process = subprocess.Popen([sys.executable, "-m", "ig_core.artifacts.preview_worker", "metadata", str(source), "unused"],
-                    cwd=Path(__file__).resolve().parents[2],
-                    env={"PATH": os.defpath, "LANG": "C.UTF-8", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"},
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
-                try:
-                    output, _ = process.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.communicate()
-                    return values
-                if process.returncode == 0 and len(output) <= 4096:
-                    metadata = json.loads(output)
-                    if (0 < metadata["width"] <= MAX_DIMENSION and 0 < metadata["height"] <= MAX_DIMENSION
-                        and metadata["width"] * metadata["height"] <= MAX_PIXELS
-                        and all(math.isfinite(metadata[k]) and metadata[k] > 0 for k in ("duration_seconds", "fps"))):
-                        values.update(metadata)
-    except Exception:
-        # Missing/invalid optional metadata must not discard an otherwise stored
-        # provider result or alter legacy upload/signature validation behavior.
-        pass
+                values.update(inspect_video_file(source))
+    except DecoderFailure as exc:
+        logger.warning("artifact_video_metadata stage=%s exception_class=%s decoder_returncode=%s",
+                       exc.stage, exc.exception_class, exc.returncode)
+    except Exception as exc:
+        # Optional metadata must never discard a valid stored provider result.
+        if media_type == "video":
+            logger.warning("artifact_video_metadata stage=prepare_or_validate exception_class=%s", type(exc).__name__)
     return values

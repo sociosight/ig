@@ -11,7 +11,7 @@ from uuid import uuid4
 
 
 from ..config import LocalConfig
-from ..contracts import PutResultMixin, StorageCapabilities, validate_chunk_size
+from ..contracts import ByteRange, PutResultMixin, StorageCapabilities, validate_chunk_size
 from ..result import ObjectStat
 
 
@@ -82,6 +82,20 @@ class LocalStore(PutResultMixin):
         validate_chunk_size(chunk_size)
         with self._open_for_read(storage_uri) as source:
             while chunk := source.read(chunk_size):
+                yield chunk
+
+    def iter_range(self, storage_uri: str, byte_range: ByteRange, *, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
+        validate_chunk_size(chunk_size)
+        with self._open_for_read(storage_uri) as source:
+            if os.fstat(source.fileno()).st_size != byte_range.total:
+                raise RuntimeError("Artifact storage size changed")
+            source.seek(byte_range.start)
+            remaining = byte_range.length
+            while remaining:
+                chunk = source.read(min(remaining, chunk_size))
+                if not chunk:
+                    raise RuntimeError("Incomplete Artifact storage range")
+                remaining -= len(chunk)
                 yield chunk
 
     def _relative_parts(self, storage_uri: str) -> tuple[str, ...]:

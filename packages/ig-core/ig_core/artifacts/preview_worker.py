@@ -31,13 +31,16 @@ def image_preview(source, destination):
     return {"width": image.width, "height": image.height, "frame_count": 1, "positions": []}
 
 
-def video_preview(source, destination):
+def video_preview(source, destination, *, stage):
+    stage("codec_import")
     import av
     from PIL import Image
     av.logging.set_level(av.logging.ERROR)
     # Only a local, bounded MP4 input is accepted. No playlists/network protocols
     # or MOV external data references are followed.
+    stage("open_media")
     with av.open(str(source), format="mov", options={"protocol_whitelist": "file,pipe", "enable_drefs": "0"}) as container:
+        stage("inspect_stream")
         stream = container.streams.video[0]
         stream.codec_context.thread_count = 1
         dimensions(stream.codec_context.width, stream.codec_context.height)
@@ -46,6 +49,7 @@ def video_preview(source, destination):
             raise ValueError("Unsupported duration")
         positions = frame_positions(duration)
         frames = []
+        stage("seek_decode")
         for position in positions:
             offset = (stream.start_time or 0) + int(position / stream.time_base)
             container.seek(offset, stream=stream, backward=True, any_frame=False)
@@ -66,6 +70,7 @@ def video_preview(source, destination):
                 image = image.rotate(-rotation, expand=True)
             image.thumbnail(FRAME_SIZE, Image.Resampling.LANCZOS)
             frames.append(image)
+    stage("encode_preview")
     columns = min(3, len(frames))
     rows = math.ceil(len(frames) / columns)
     sheet = Image.new("RGB", (columns * FRAME_SIZE[0], rows * FRAME_SIZE[1]), (20, 20, 20))
@@ -77,10 +82,13 @@ def video_preview(source, destination):
     return {"width": sheet.width, "height": sheet.height, "frame_count": len(frames), "positions": positions}
 
 
-def video_metadata(source):
+def video_metadata(source, *, stage):
+    stage("codec_import")
     import av
     av.logging.set_level(av.logging.ERROR)
+    stage("open_media")
     with av.open(str(source), format="mov", options={"protocol_whitelist": "file,pipe", "enable_drefs": "0"}) as container:
+        stage("inspect_stream")
         stream = container.streams.video[0]
         width, height = stream.codec_context.width, stream.codec_context.height
         dimensions(width, height)
@@ -92,23 +100,36 @@ def video_metadata(source):
 
 
 def main():
-    import resource
+    current_stage = "resource_limits"
+
+    def stage(value):
+        nonlocal current_stage
+        current_stage = value
+
     # Apply limits before loading native codecs. The parent additionally enforces
     # a wall-clock deadline and kills the entire subprocess group on timeout.
     try:
+        import resource
         resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024,) * 2)
         resource.setrlimit(resource.RLIMIT_CPU, (15, 15))
         resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_PREVIEW_BYTES,) * 2)
         resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        stage("arguments")
         kind, source, destination = sys.argv[1:]
         if kind == "metadata":
-            result = video_metadata(Path(source))
+            result = video_metadata(Path(source), stage=stage)
+        elif kind == "contact_sheet":
+            result = video_preview(Path(source), Path(destination), stage=stage)
+        elif kind == "thumbnail":
+            stage("encode_preview")
+            result = image_preview(Path(source), Path(destination))
         else:
-            result = image_preview(Path(source), Path(destination)) if kind == "thumbnail" else video_preview(Path(source), Path(destination))
+            raise ValueError("Unsupported decoder operation")
+        stage("write_result")
         print(json.dumps(result, allow_nan=False))
     except Exception as exc:
-        print(json.dumps({"exception_class": type(exc).__name__}))
+        print(json.dumps({"stage": current_stage, "exception_class": type(exc).__name__}))
         # Never serialize decoder diagnostics, filesystem paths or source data.
         raise SystemExit(1) from None
 

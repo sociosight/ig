@@ -2,13 +2,8 @@
 from datetime import timedelta
 from app.artifacts.orphans import track_write
 from hashlib import sha256
-import json
 import logging
-import os
 from pathlib import Path
-import signal
-import subprocess
-import sys
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore
 from uuid import uuid4
@@ -17,6 +12,7 @@ from sqlalchemy import inspect, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ig_core.artifacts.decoder import DecoderFailure, run_video_decoder
 from ig_core.artifacts.preview_policy import (
     VERSION, PROCESS_TIMEOUT, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MAX_PREVIEW_BYTES, kind_for,
 )
@@ -33,10 +29,11 @@ ERROR_CODES = {"SOURCE_SIZE_LIMIT", "PROCESSING_TIMEOUT", "PROCESSING_FAILED"}
 
 
 class PreviewFailure(Exception):
-    def __init__(self, code, *, exception_class=None, returncode=None):
+    def __init__(self, code, *, exception_class=None, returncode=None, decoder_stage=None):
         super().__init__(code)
         self.exception_class = exception_class
         self.returncode = returncode
+        self.decoder_stage = decoder_stage
 
 
 def diagnostic(artifact_id, media_type, stage, outcome, exc=None):
@@ -45,6 +42,8 @@ def diagnostic(artifact_id, media_type, stage, outcome, exc=None):
     message = "ok"
     if exc:
         message = str(exc) if isinstance(exc, PreviewFailure) and str(exc) in ERROR_CODES else "operation failed; details withheld"
+    if isinstance(exc, PreviewFailure) and exc.decoder_stage is not None:
+        message += f"; decoder_stage={exc.decoder_stage}"
     if isinstance(exc, PreviewFailure) and isinstance(exc.returncode, int):
         message += f"; decoder_returncode={exc.returncode}"
     logger.log(logging.WARNING if exc else logging.INFO,
@@ -106,26 +105,14 @@ def process_source(kind: str, storage_uri: str, size_bytes: int | None) -> tuple
             metadata = image_preview(source, destination)
         else:
             # Native video decode retains hard memory/CPU/wall-clock isolation.
-            environment = {"PATH": os.defpath, "LANG": "C.UTF-8", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
-            process = subprocess.Popen(
-                [sys.executable, "-m", "ig_core.artifacts.preview_worker", kind, str(source), str(destination)],
-                cwd=Path(__file__).resolve().parents[2], env=environment,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
-            )
             try:
-                stdout, _ = process.communicate(timeout=PROCESS_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.communicate()
-                raise PreviewFailure("PROCESSING_TIMEOUT") from None
-            if len(stdout) > 4096:
-                raise PreviewFailure("PROCESSING_FAILED")
-            metadata = json.loads(stdout) if stdout else {}
-            if process.returncode or not destination.is_file():
-                error_class = metadata.get("exception_class", "DecoderProcessError")
-                if not isinstance(error_class, str) or not error_class.isidentifier() or len(error_class) > 80:
-                    error_class = "DecoderProcessError"
-                raise PreviewFailure("PROCESSING_FAILED", exception_class=error_class, returncode=process.returncode)
+                metadata = run_video_decoder(kind, source, destination, timeout=PROCESS_TIMEOUT)
+            except DecoderFailure as exc:
+                code = "PROCESSING_TIMEOUT" if exc.stage == "timeout" else "PROCESSING_FAILED"
+                raise PreviewFailure(code, exception_class=exc.exception_class, returncode=exc.returncode,
+                                     decoder_stage=exc.stage) from None
+            if not destination.is_file():
+                raise PreviewFailure("PROCESSING_FAILED", decoder_stage="worker_result")
         data = destination.read_bytes()
         if (not 0 < len(data) <= MAX_PREVIEW_BYTES or data[:4] != b"RIFF" or data[8:12] != b"WEBP"
             or not 0 < metadata["width"] <= 768 or not 0 < metadata["height"] <= 512
@@ -278,6 +265,11 @@ def generate_preview_for_artifact(db: Session, artifact: Artifact, *, authorize=
 def retry_failed_preview(db: Session, artifact: Artifact) -> ArtifactPreview | None:
     """Operational retry for exactly one failed current-version derivative."""
     identity = artifact.artifact_id, kind_for(artifact.media_type, artifact.mime_type), VERSION
+    active = db.scalar(select(Artifact).where(Artifact.artifact_id == identity[0]).with_for_update()
+                       .execution_options(populate_existing=True))
+    if active is None or active.cleanup_started_at is not None or active.content_removed_at is not None:
+        db.rollback()
+        raise ValueError("Original Artifact is unavailable; no preview was reset")
     changed = db.execute(update(ArtifactPreview).where(
         ArtifactPreview.artifact_id == identity[0], ArtifactPreview.kind == identity[1],
         ArtifactPreview.version == identity[2], ArtifactPreview.status == "failed",

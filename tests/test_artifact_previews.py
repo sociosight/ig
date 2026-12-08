@@ -237,9 +237,13 @@ class ArtifactPreviewTests(contracts.MediaJobTestCase):
 
     def test_malformed_video_fails_safely(self):
         artifact_id = self.original(b"\x00\x00\x00\x18ftypisom-not-video", "video", "video/mp4")
-        response = self.preview(artifact_id)
+        with self.assertLogs("app.artifacts.previews", level="WARNING") as diagnostics:
+            response = self.preview(artifact_id)
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()["error_code"], "PROCESSING_FAILED")
+        self.assertIn("exception_class=InvalidDataError", diagnostics.output[0])
+        self.assertIn("decoder_stage=open_media", diagnostics.output[0])
+        self.assertNotIn("source.bin", diagnostics.output[0])
 
     def test_oversized_decoded_dimensions_rejected(self):
         def chunk(kind, payload):
@@ -250,7 +254,7 @@ class ArtifactPreviewTests(contracts.MediaJobTestCase):
 
     def test_source_byte_limit_is_enforced_before_processing(self):
         artifact_id = self.original(b"x" * 11)
-        with patch("app.artifacts.previews.MAX_IMAGE_BYTES", 10), patch("app.artifacts.previews.subprocess.Popen") as process:
+        with patch("app.artifacts.previews.MAX_IMAGE_BYTES", 10), patch("ig_core.artifacts.decoder.subprocess.Popen") as process:
             response = self.preview(artifact_id)
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()["error_code"], "SOURCE_SIZE_LIMIT")
@@ -270,7 +274,7 @@ class ArtifactPreviewTests(contracts.MediaJobTestCase):
         artifact_id = self.original(b"video", "video", "video/mp4")
         process = Mock(pid=123456)
         process.communicate.side_effect = [subprocess.TimeoutExpired("decoder", 25), (b"", None)]
-        with patch("app.artifacts.previews.subprocess.Popen", return_value=process) as launch, patch("app.artifacts.previews.os.killpg") as kill:
+        with patch("ig_core.artifacts.decoder.subprocess.Popen", return_value=process) as launch, patch("ig_core.artifacts.decoder.os.killpg") as kill:
             response = self.preview(artifact_id)
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()["error_code"], "PROCESSING_TIMEOUT")

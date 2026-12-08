@@ -1,6 +1,8 @@
 from datetime import datetime
 from functools import partial
+from urllib.parse import quote
 from app.artifacts.retention import unavailable
+from app.artifacts.content import ArtifactContentResponse, UnsatisfiableRange, resolve_range
 from app.core.time import utc_iso
 from app.artifacts.schemas import ArtifactProvenance
 from app.artifacts.lineage import generations_for, inputs_for
@@ -13,7 +15,6 @@ from sqlalchemy.orm import Session
 from app.auth.dependencies import get_db
 from app.artifacts import previews
 from ig_core.artifacts.preview_policy import VERSION, MAX_PREVIEW_BYTES
-from fastapi.responses import StreamingResponse
 from pathlib import Path
 from typing import Literal
 
@@ -255,64 +256,62 @@ def read_artifact(
 @router.get("/{artifact_id}/content")
 def read_artifact_content(
     artifact_id: str,
-    context: TenantContext = Depends(
-        get_authenticated_tenant_context
-    ),
+    request: Request,
+    context: TenantContext = Depends(get_authenticated_tenant_context),
 ):
-    artifact = get_artifact(
-        artifact_id,
-        user_id=context.membership.user_id,
-        tenant_id=context.tenant.tenant_id,
-    )
-
+    artifact = get_artifact(artifact_id, user_id=context.membership.user_id, tenant_id=context.tenant.tenant_id)
+    private = {"Cache-Control": "private, no-store", "Vary": "Cookie, Authorization",
+               "X-Content-Type-Options": "nosniff"}
     if artifact is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Artifact not found",
-        )
-
+        raise HTTPException(404, detail="Artifact not found", headers=private)
     if unavailable(artifact):
         raise HTTPException(410, detail={"code": "ARTIFACT_CONTENT_REMOVED", "reason": artifact.content_removal_reason},
-                            headers={"Cache-Control": "private, no-store"})
+                            headers=private)
+    uri = artifact.storage_uri
     try:
-        if not artifact_store.exists(
-            artifact.storage_uri
-        ):
-            raise HTTPException(
-                status_code=404,
-                detail=(
-                    "Artifact content is missing"
-                ),
-            )
+        stat = artifact_store.stat(uri)
+    except ValueError:
+        raise HTTPException(501, detail="Unsupported Artifact storage locator", headers=private) from None
+    except Exception:
+        raise HTTPException(502, detail="Artifact content is unavailable", headers=private) from None
+    if stat is None:
+        raise HTTPException(404, detail="Artifact content is missing", headers=private)
+    size = stat.size_bytes if stat.size_bytes is not None else artifact.size_bytes
+    if size is None or size < 0:
+        raise HTTPException(502, detail="Artifact content size is unavailable", headers=private)
 
-        content = (
-            artifact_store.iter_bytes(
-                artifact.storage_uri
-            )
-        )
-
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=501,
-            detail=str(exc),
-        )
-
-    return StreamingResponse(
-        content,
-        media_type=(
-            artifact.mime_type
-            or "application/octet-stream"
-        ),
-        headers={
-            **({"Cache-Control": "private, no-store", "Vary": "Cookie, Authorization",
-                "X-Content-Type-Options": "nosniff"} if artifact.media_type == "audio" else {}),
-            "Content-Disposition": (
-                f'inline; filename="'
-                f'{artifact.filename or artifact.artifact_id}'
-                f'"'
-            )
-        },
+    headers = {**private, "Accept-Ranges": "bytes"}
+    ranges = request.headers.getlist("range")
+    # This private response has no validator for If-Range, so serve the complete
+    # representation when a client sends that precondition.
+    try:
+        selected = resolve_range(ranges[0], size) if len(ranges) == 1 and "if-range" not in request.headers else None
+    except UnsatisfiableRange:
+        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+    filename = artifact.filename or artifact.artifact_id
+    encoded_filename = quote(filename, safe="")
+    headers["Content-Disposition"] = (
+        f'inline; filename="{filename}"' if encoded_filename == filename else f"inline; filename*=UTF-8''{encoded_filename}"
     )
+    headers["Content-Length"] = str(selected.length if selected is not None else size)
+    content_type = artifact.mime_type or "application/octet-stream"
+    if not size:
+        return Response(headers=headers, media_type=content_type)
+    if selected is not None:
+        headers["Content-Range"] = selected.content_range
+    content = None
+    try:
+        content = artifact_store.iter_range(uri, selected) if selected is not None else artifact_store.iter_bytes(uri)
+        first = next(content)
+    except Exception as exc:
+        close = getattr(content, "close", None)
+        if close is not None:
+            close()
+        if isinstance(exc, FileNotFoundError):
+            raise HTTPException(404, detail="Artifact content is missing", headers=private) from None
+        raise HTTPException(502, detail="Artifact content is unavailable", headers=private) from None
+    return ArtifactContentResponse(content, first, status_code=206 if selected is not None else 200,
+                                   media_type=content_type, headers=headers)
 
 @router.get("/{artifact_id}/preview")
 def read_artifact_preview(
