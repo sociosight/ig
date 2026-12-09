@@ -6,6 +6,7 @@ from datetime import date
 from pydantic import BaseModel, Field
 
 from ig_core.media.schemas import InterfaceLevel
+from ig_core.media.music import MusicCapabilities
 from ig_core.media.speech import SpeechCapabilities
 from ig_core.media.technical import TechnicalCapabilities
 
@@ -54,6 +55,8 @@ class ModelMetadata:
     lifecycle: ModelLifecycle = field(default_factory=ModelLifecycle)
     speech: SpeechCapabilities | None = None
     automatic_selection: bool = True
+    music: MusicCapabilities | None = None
+    enabled_by_default: bool = True
 
 
 @dataclass(frozen=True)

@@ -235,3 +235,32 @@ test("advertised automatic video model supplies safe defaults and Standard is ex
     assert.equal(resolveLabForm(caps, attached).sourceAspect, true);
     assert.deepEqual(buildMediaRequest(caps, attached).output, {resolution: "4k", duration_seconds: 15, audio: true});
 });
+
+test("music uses its own capability, defaults to instrumental, and preserves target seconds", () => {
+    const caps = capabilities();
+    const speech = { ...model("speech"), speech: {
+        voices: [{ id: "coral", label: "Coral" }], default_voice: "coral",
+        formats: [{ id: "mp3", mime_type: "audio/mpeg" }], default_format: "mp3", max_text_characters: 4096,
+    } };
+    const music = { ...model("music"), music: {
+        formats: ["mp3", "wav"], default_format: "mp3", vocals: true,
+        max_prompt_characters: 8192, max_lyrics_characters: 8192, max_target_duration_seconds: 180,
+    } };
+    const audio = { id: "audio", available: true, purposes: [], default_provider: "speech-provider",
+        providers: [provider("speech-provider", [speech]), provider("music-provider", [music])] };
+    caps.media_types.push(audio);
+    const draft = form({ media: "audio", audioOperation: "text_to_music" });
+    assert.deepEqual(buildMediaRequest(caps, draft).output, { instrumental: true });
+    assert.equal(buildMediaRequest(caps, draft).operation, "text_to_music");
+    assert.equal(buildMediaRequest(caps, form({ media: "audio" })).operation, "text_to_speech");
+
+    const song = { instrumental: false, lyrics: "Light on the water", duration_seconds: 60 };
+    const hard = { ...draft, mode: "hard", provider: "music-provider", model: "music", music: song };
+    assert.deepEqual(buildMediaRequest(caps, hard).output, song);
+    assert.deepEqual(buildMediaRequest(caps, hard).advanced, { provider: "music-provider", model: "music" });
+    assert.deepEqual(resolveLabForm(caps, hard).providers.map(item => item.id), ["music-provider"]);
+    assert.throws(() => buildMediaRequest(caps, { ...hard, music: { duration_seconds: 181 } }), /target duration/);
+
+    audio.providers = [provider("music-provider", [music])];
+    assert.equal(buildMediaRequest(caps, form({ media: "audio" })).operation, "text_to_music");
+});

@@ -22,7 +22,7 @@ def request_operation(request):
     if request.media_type == "video":
         return video_operation(ref.role for ref in request.references)
     if request.media_type == "audio":
-        return "text_to_speech"
+        return request.operation
     return "image_to_image" if request.references else "text_to_image"
 
 
@@ -128,8 +128,10 @@ def resolve_selection(db, request, *, tenant_id, user_id):
             default = None
         defaults.add((provider, default))
         auto_ids = {metadata.id for metadata in adapter.CAPABILITIES.models if metadata.automatic_selection}
-        eligible_for_auto = [item for item in models if item.candidate.model in auto_ids
-                             or (provider, item.candidate.model) in tenant_defaults]
+        eligible_for_auto = [item for item in models if (item.candidate.model in auto_ids
+                             or (provider, item.candidate.model) in tenant_defaults)
+                             and (request.media_type != "audio" or not any(
+                                 reason.code == "OPERATION_UNSUPPORTED" for reason in item.reasons))]
         automatic.extend(sorted(eligible_for_auto, key=lambda item: item.candidate.model != default))
 
     automatic.sort(key=lambda item: automatic_model_priority(

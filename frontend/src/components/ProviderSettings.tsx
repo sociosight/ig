@@ -11,13 +11,14 @@ function ModelPolicyFields({ media, policy, onChange }: {
     onChange: (policy: ModelPolicyUpdate) => void;
 }) {
     const selected = policy.enabled_models;
-    const eligible = (id: string) => selected === null || selected.includes(id);
+    const defaultModels = media.models.filter(model => model.supported && model.enabled_by_default !== false).map(model => model.id);
+    const eligible = (id: string) => (selected ?? defaultModels).includes(id);
 
     function changeModels(models: string[] | null) {
         const current = media.models.find(model => model.id === policy.default_model);
         onChange({
             enabled_models: models,
-            default_model: current?.supported && (models === null || models.includes(current.id)) ? current.id : null,
+            default_model: current?.supported && (models ?? defaultModels).includes(current.id) ? current.id : null,
         });
     }
 
@@ -25,16 +26,18 @@ function ModelPolicyFields({ media, policy, onChange }: {
         <legend>{media.media_type} models</legend>
         <p>Saved default: {media.models.find(model => model.id === media.default_model)?.display_name ?? "None"}</p>
         {media.configuration_error && <p role="alert">{media.configuration_error}</p>}
+        {media.models.some(model => model.enabled_by_default === false) &&
+            <p>Check Gemini project billing and music model access before enabling music generation.</p>}
         <label className="settings-check">
             <input type="checkbox" checked={selected !== null} onChange={event => changeModels(event.target.checked
-                ? media.models.filter(model => model.supported).map(model => model.id) : null)} />
+                ? defaultModels : null)} />
             Restrict enabled models
         </label>
         {media.models.map(model => <label className="settings-check" key={model.id}>
-            <input type="checkbox" disabled={selected === null || !model.supported} checked={model.supported && eligible(model.id)}
+            <input type="checkbox" disabled={(!selected && model.enabled_by_default !== false) || !model.supported} checked={model.supported && eligible(model.id)}
                 onChange={event => changeModels(event.target.checked
-                    ? [...(selected ?? []), model.id]
-                    : (selected ?? []).filter(id => id !== model.id))} />
+                    ? [...(selected ?? defaultModels), model.id]
+                    : (selected ?? defaultModels).filter(id => id !== model.id))} />
             {model.display_name}
             {model.lifecycle.deprecated && <span>
                 Deprecated{model.lifecycle.sunset_at ? ` · Sunset ${model.lifecycle.sunset_at}` : ""}

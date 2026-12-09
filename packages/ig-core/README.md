@@ -72,3 +72,16 @@ OpenAI's `gpt-4o-mini-tts` Speech API model and formats were verified on Novembe
 ### Compatibility note
 
 The optional `selection_policy` field on media requests and workflow steps and the contracts in `ig_core.media.selection` are additive. Existing request bodies and workflow plans remain valid. A standalone consumer can serialize candidates, policies, results, and snapshots without importing IG. Version `0.2.0` includes the speech interface and adapters, Kling video and model selection contracts.
+
+## Music generation
+
+Use `MediaGenerationRequest` with `media_type="audio"`, `operation="text_to_music"`
+and the `MusicOptions` output fields. Music defaults to instrumental and accepts
+prompt-guided duration and structure. Vocal requests can supply original lyrics.
+
+A direct consumer can validate its selection against `GoogleMusicProvider.CAPABILITIES`
+and resolve a `MusicGenerationRequest` through `resolve_model_music`. The selected
+adapter accepts `ProviderRuntimeConfig` with the Google Gemini API key and returns
+a `Completed` result with an inspected `ArtifactPayload`. The caller owns durable
+submission fencing, cancellation, billing reconciliation and storage. Lyria 3.5
+uses a paid synchronous request.

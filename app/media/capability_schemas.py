@@ -12,6 +12,7 @@ from ig_core.media.catalog import (
 )
 from ig_core.media.selection import ModelCandidate
 from ig_core.media.schemas import InterfaceLevel
+from ig_core.media.music import MusicCapabilities
 from ig_core.media.speech import SpeechCapabilities
 from ig_core.media.technical import TechnicalCapabilities
 
@@ -24,6 +25,7 @@ class InterfaceSelection(BaseModel):
 class ModelCapability(BaseModel):
     known: Literal[True] = True
     automatic_selection: bool = Field(default=True, exclude_if=lambda value: value)
+    enabled_by_default: bool = Field(default=True, exclude_if=lambda value: value)
     supported: bool = True
     enabled: bool = True
     lifecycle: ModelLifecycle = Field(default_factory=ModelLifecycle)
@@ -33,6 +35,7 @@ class ModelCapability(BaseModel):
     usable: bool
     technical: TechnicalCapabilities | None = None
     speech: SpeechCapabilities | None = Field(default=None, exclude_if=lambda value: value is None)
+    music: MusicCapabilities | None = Field(default=None, exclude_if=lambda value: value is None)
     supported_interface_levels: list[InterfaceLevel] = Field(default_factory=lambda: list(get_args(InterfaceLevel)))
     selectable_in: list[InterfaceLevel]
     capabilities: GenerationControls

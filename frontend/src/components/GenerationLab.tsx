@@ -49,7 +49,7 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
     const resolved = capabilities ? resolveLabForm(capabilities, form) : null;
     const attachmentErrors = resolved ? [...referenceErrors(form.references, resolved.referenceSlots), ...mentionErrors(form, resolved.referenceSlots)] : [];
     const preservedErrors = editor && capabilities ? editorFormErrors(capabilities, form) : [];
-    const operation = form.media === "audio" ? "text_to_speech" : form.media === "video" ? videoOperation(form.references) : (form.references.length ? "reference_image_conditioning" : "text_to_image");
+    const operation = form.media === "audio" ? (resolved?.audioOperation ?? "text_to_speech") : form.media === "video" ? videoOperation(form.references) : (form.references.length ? "reference_image_conditioning" : "text_to_image");
     if (editor?.policy.allowed_operations.length && !editor.policy.allowed_operations.includes(operation)) preservedErrors.push("This operation is excluded by the editor policy.");
     function update(patch: Partial<LabForm>) {
         setDraftTouched(true);
@@ -124,8 +124,18 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                 </div></fieldset>
                 <fieldset disabled={submitting} className="lab-fieldset">
                     <legend className="sr-only">Generation request</legend>
-                    {resolved.values.media === "audio" ? <label>Speech text<textarea value={form.prompt}
-                        maxLength={resolved.speech?.max_text_characters}
+                    {resolved.values.media === "audio" && <fieldset className="lab-fieldset"><legend>Audio type</legend>
+                        <div className="lab-segments">
+                            {(["text_to_speech", "text_to_music"] as const).map(operation => <button type="button" key={operation}
+                                disabled={!resolved.audioOperations.includes(operation)} aria-pressed={resolved.audioOperation === operation}
+                                onClick={() => update({ audioOperation: operation, provider: "", model: "" })}>
+                                {operation === "text_to_music" ? "Music" : "Speech"}
+                            </button>)}
+                        </div>
+                    </fieldset>}
+                    {resolved.values.media === "audio" ? <label>{resolved.audioOperation === "text_to_music" ? "Music description" : "Speech text"}
+                        <textarea value={form.prompt}
+                        maxLength={resolved.music?.max_prompt_characters ?? resolved.speech?.max_text_characters}
                         onChange={event => update({ prompt: event.target.value })} /></label>
                         : <ArtifactPromptEditor draft={form} slots={editor?.policy.reference_editing === false ? [] : resolved.referenceSlots} onChange={update} />}
                     {capabilities.interface_levels[form.mode].explicit_provider_selection ? <fieldset disabled={editor?.policy.model_switching === false} className="lab-controls provider-controls">
@@ -146,6 +156,34 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                     </fieldset> : <p className="lab-help">Provider / model: <strong>Auto</strong></p>}
                     {resolved.speech && <SpeechControls capabilities={resolved.speech}
                         values={resolveSpeechOptions(resolved.speech, form.speech)} onChange={speech => update({ speech })} />}
+                    {resolved.music && <div className="lab-controls">
+                        {resolved.music.vocals && <label>Composition
+                            <select value={form.music?.instrumental === false ? "song" : "instrumental"}
+                                onChange={event => update({ music: { ...form.music, instrumental: event.target.value === "instrumental",
+                                    ...(event.target.value === "instrumental" ? { lyrics: undefined } : {}) } })}>
+                                <option value="instrumental">Instrumental</option>
+                                <option value="song">Song with vocals</option>
+                            </select>
+                        </label>}
+                        {resolved.music.max_target_duration_seconds && <label>Target duration in seconds (optional)
+                            <input type="number" min={1} max={resolved.music.max_target_duration_seconds} step={1}
+                                value={form.music?.duration_seconds ?? ""} onChange={event => update({ music: {
+                                    ...form.music, duration_seconds: event.target.value ? Number(event.target.value) : undefined,
+                                } })} />
+                            <span className="lab-help">The generated track may have a different duration.</span>
+                        </label>}
+                        {form.music?.instrumental === false && !!resolved.music.max_lyrics_characters && <label>Original lyrics (optional)
+                            <textarea maxLength={resolved.music.max_lyrics_characters} value={form.music.lyrics ?? ""}
+                                onChange={event => update({ music: { ...form.music, lyrics: event.target.value || undefined } })} />
+                        </label>}
+                        {form.mode === "hard" && <label>Audio format
+                            <select value={form.music?.output_format ?? resolved.music.default_format}
+                                onChange={event => update({ music: { ...form.music, output_format: event.target.value as "mp3" | "wav" } })}>
+                                {resolved.music.formats.map(format => <option key={format} value={format}>{format.toUpperCase()}</option>)}
+                            </select>
+                        </label>}
+                    </div>}
+                    {!!resolved.musicError && <p className="error" role="alert">{resolved.musicError}</p>}
                     {resolved.values.media !== "audio" && resolved.controls && resolved.media && <GenerationControls media={resolved.values.media} controls={resolved.controls}
                         purposes={resolved.media.purposes} values={editor ? form : resolved.values} sourceAspect={resolved.sourceAspect} onChange={update} />}
                     {(resolved.videoControlError || resolved.durationError) && <p className="error" role="alert">{resolved.videoControlError || resolved.durationError}</p>}
@@ -165,8 +203,9 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                         <ul>{eligibility.evaluations.filter(item => item.eligible || item.candidate.provider === resolved.values.provider).map(item =>
                             <li key={`${item.candidate.provider}/${item.candidate.model}`}>{item.candidate.model} · {item.eligible ? "Eligible" : item.reasons.map(reason => reason.message).join(", ")}</li>)}</ul>
                     </div>}
-                    <button className="generate-button" type="submit" disabled={(eligibility !== null && eligibility.selected === null) || !resolved.usable || !form.prompt.trim() || (!!resolved.speech && form.prompt.trim().length > resolved.speech.max_text_characters) || submitting || attachmentErrors.length > 0 || preservedErrors.length > 0 || !!resolved.videoControlError || !!resolved.durationError}>
-                        {submitting ? "Submitting…" : `Generate ${resolved.values.media}`}</button>
+                    <button className="generate-button" type="submit" disabled={(eligibility !== null && eligibility.selected === null) || !resolved.usable || !form.prompt.trim() || (!!resolved.speech && form.prompt.trim().length > resolved.speech.max_text_characters) || submitting || attachmentErrors.length > 0 || preservedErrors.length > 0 || !!resolved.videoControlError || !!resolved.durationError || !!resolved.musicError
+                        || (!!resolved.music && form.prompt.trim().length > resolved.music.max_prompt_characters)}>
+                        {submitting ? "Submitting…" : `Generate ${resolved.music ? "music" : resolved.values.media}`}</button>
                 </fieldset>
             </>}
         </form>}

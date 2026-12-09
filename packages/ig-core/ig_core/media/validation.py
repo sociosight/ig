@@ -27,14 +27,14 @@ def validate_media_request(
     request: MediaGenerationRequest,
 ) -> None:
     if request.media_type == "audio":
-        if (request.operation != "text_to_speech" or request.strategy != "single" or request.references
+        if (request.operation not in {"text_to_speech", "text_to_music"} or request.strategy != "single" or request.references
                 or not request.intent.description.strip() or (request.advanced and request.advanced.parameters)):
-            raise MediaRequestValidationError("Audio requires text_to_speech, nonblank text and no references or provider parameters")
+            raise MediaRequestValidationError("Audio requires text_to_speech or text_to_music, nonblank text and no references or provider parameters")
         if request.advanced is not None and request.interface_level not in EXPLICIT_SELECTION_LEVELS:
             raise MediaRequestValidationError("Advanced provider/model settings are only available in hard mode")
         return
     if request.operation is not None:
-        raise MediaRequestValidationError("Speech operation requires audio media")
+        raise MediaRequestValidationError("Audio operation requires audio media")
     layout = request.output.layout
     aspect_ratio = request.output.aspect_ratio
     allowed_ratios = ALLOWED_ASPECT_RATIOS.get(request.media_type)
@@ -144,8 +144,14 @@ def validate_model_capabilities(request: MediaGenerationRequest, metadata: "Mode
 
         validate_media_request(request)
         try:
-            resolve_model_speech(metadata, SpeechGenerationRequest(
-                text=request.intent.description, **request.output.model_dump()), request.interface_level)
+            if request.operation == "text_to_music":
+                from ig_core.media.music import MusicGenerationRequest, resolve_model_music
+
+                resolve_model_music(metadata, MusicGenerationRequest(
+                    description=request.intent.description, **request.output.model_dump()), request.interface_level)
+            else:
+                resolve_model_speech(metadata, SpeechGenerationRequest(
+                    text=request.intent.description, **request.output.model_dump()), request.interface_level)
         except ValueError as exc:
             raise MediaRequestValidationError(str(exc)) from None
         return

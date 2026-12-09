@@ -1,7 +1,7 @@
 export type MediaKind = "text" | "image" | "video" | "audio";
 export type GenerationOperation = "text_to_image" | "image_to_image" | "reference_image_conditioning"
     | "multi_reference_conditioning" | "text_to_video" | "image_to_video" | "image_editing"
-    | "inpainting" | "variation" | "upscale" | "text_to_speech" | "image_audio_to_video" | "audio_to_video" | "reference_to_video";
+    | "inpainting" | "variation" | "upscale" | "text_to_speech" | "text_to_music" | "image_audio_to_video" | "audio_to_video" | "reference_to_video";
 export interface ReferenceInputSlot {
     name: string;
     media_types: MediaKind[];
@@ -69,7 +69,26 @@ export interface SpeechCapabilities {
     speaking_rate_range: [number, number] | null;
     max_instructions_characters: number | null;
 }
+export interface MusicOptions {
+    instrumental?: boolean;
+    duration_seconds?: number;
+    lyrics?: string;
+    mood?: string;
+    style?: string;
+    structure?: string;
+    output_format?: "mp3" | "wav";
+}
+export interface MusicCapabilities {
+    formats: ("mp3" | "wav")[];
+    default_format: "mp3" | "wav";
+    max_prompt_characters: number;
+    vocals: boolean;
+    max_lyrics_characters: number | null;
+    max_target_duration_seconds: number | null;
+    prompt_guided_structure: boolean;
+}
 export interface MediaModel {
+    music?: MusicCapabilities;
     speech?: SpeechCapabilities;
     known?: boolean;
     automatic_selection?: boolean;
@@ -152,7 +171,8 @@ export type MediaGenerationRequest = {
     advanced?: { provider: string; model?: string };
     references?: { artifact_id: string; role: string; strength?: "loose" | "normal" | "strong" }[];
 } & ({ media_type: "image"; output: ImageOutput } | { media_type: "video"; output: VideoOutput }
-    | { media_type: "audio"; operation: "text_to_speech"; output: SpeechOptions });
+    | { media_type: "audio"; operation: "text_to_speech"; output: SpeechOptions }
+    | { media_type: "audio"; operation: "text_to_music"; output: MusicOptions });
 export interface MediaSubmission {
     media_type: MediaType;
     request_id: string;
@@ -213,6 +233,7 @@ export interface GenerationResult {
     job_id: string;
     request_id?: string;
     media_type: MediaType;
+    operation?: "text_to_music";
     status: JobStatus;
     prompt: string;
     provider: string | null;

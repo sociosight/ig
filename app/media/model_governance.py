@@ -31,7 +31,7 @@ def enabled_model_ids(adapter, config, media):
     restrictions = _mapping(config, "enabled_models")
     supported = [item.id for item in adapter.CAPABILITIES.models]
     if media not in restrictions:
-        return supported
+        return [item.id for item in adapter.CAPABILITIES.models if item.enabled_by_default]
     values = restrictions[media]
     if (not isinstance(values, list) or any(not isinstance(item, str) or item not in supported for item in values)
         or len(set(values)) != len(values)):

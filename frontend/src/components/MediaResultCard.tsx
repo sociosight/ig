@@ -12,9 +12,11 @@ function time(value: string) { return Number.isNaN(Date.parse(value)) ? "—" : 
 
 export const MediaResultCard = memo(function MediaResultCard({ result }: { result: GenerationResult }) {
     const url = result.artifact ? artifactContentUrl(result.artifact.artifact_id) : null;
+    const duration = result.artifact?.media_properties?.duration_seconds;
+    const audioReady = result.media_type === "audio" && result.artifact?.content_available !== false;
     const nativeHevc = result.media_type === "video" && result.artifact?.metadata?.codec === "hevc";
     return <article className="media-result">
-        <div className="result-heading"><strong>{humanize(result.media_type)}</strong>
+        <div className="result-heading"><strong>{result.operation === "text_to_music" ? "Music" : humanize(result.media_type)}</strong>
             <span className={`job-status ${result.status}`}>{humanize(result.status)}</span></div>
         {url && result.artifact ? result.media_type === "audio"
             ? <ArtifactAudio artifactId={result.artifact.artifact_id} />
@@ -29,6 +31,7 @@ export const MediaResultCard = memo(function MediaResultCard({ result }: { resul
         <dl className="result-meta">
             <div><dt>Provider</dt><dd>{result.provider ?? "Auto · awaiting resolution"}</dd></div>
             <div><dt>Model</dt><dd>{result.model ?? "—"}</dd></div>
+            {audioReady && duration != null && <div><dt>Actual duration</dt><dd>{duration.toFixed(2)} s</dd></div>}
             {result.purpose && <div><dt>Purpose</dt><dd>{humanize(result.purpose)}</dd></div>}
             <div><dt>Created</dt><dd><time dateTime={result.created_at}>{time(result.created_at)}</time></dd></div>
             {result.completed_at && <div><dt>Finished</dt><dd><time dateTime={result.completed_at}>{time(result.completed_at)}</time></dd></div>}
@@ -37,6 +40,7 @@ export const MediaResultCard = memo(function MediaResultCard({ result }: { resul
         {nativeHevc && result.artifact && result.artifact.content_available !== false &&
             <ArtifactVideoPlayback key={result.artifact.artifact_id} artifactId={result.artifact.artifact_id} />}
         {url && <ArtifactLink href={url} target="_blank" rel="noreferrer">Open {result.media_type} output</ArtifactLink>}
+        {url && audioReady && <ArtifactLink href={url} download={result.artifact?.filename ?? "audio"}>Download audio</ArtifactLink>}
         {url && nativeHevc && result.artifact?.content_available !== false &&
             <ArtifactLink href={url} download={result.artifact?.filename ?? "native-video.mp4"}>Download native MP4</ArtifactLink>}
     </article>;

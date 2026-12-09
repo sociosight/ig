@@ -1,7 +1,7 @@
 import { compilePrompt, type ArtifactMention } from "./mentions";
 import { referenceErrors, sharedReferenceSlots, structuredReferences, type Attachment } from "./references";
 import type { ModelSelectionPolicy, Artifact, GenerationCapabilities, GenerationResult, GenerationSubmission, InterfaceLevel,
-    MediaCapabilities, MediaCapability, MediaGenerationRequest, MediaModel, MediaType, SpeechCapabilities, SpeechOptions } from "../types/media";
+    MediaCapabilities, MediaCapability, MediaGenerationRequest, MediaModel, MediaType, MusicOptions, SpeechCapabilities, SpeechOptions } from "../types/media";
 import type { JobDetail } from "../types/Job";
 import type { JobExecution } from "../api/executions";
 
@@ -28,6 +28,8 @@ export function videoOperation(references: Attachment[]) {
 
 export interface LabForm {
     speech?: SpeechOptions;
+    audioOperation?: "text_to_speech" | "text_to_music";
+    music?: MusicOptions;
     mentions: ArtifactMention[];
     references: Attachment[];
     mode: InterfaceLevel; media: MediaType; prompt: string; purpose: string;
@@ -86,15 +88,26 @@ function videoDurationError(value: number | null, range: { min: number; max: num
 
 export function resolveLabForm(capabilities: MediaCapabilities, form: LabForm) {
     const mediaOptions = availableMedia(capabilities, form.mode);
-    const media = mediaOptions.find(item => item.id === form.media) ?? mediaOptions[0];
+    const media = form.media === "audio"
+        ? capabilities.media_types.find(item => item.id === "audio")
+        : mediaOptions.find(item => item.id === form.media) ?? mediaOptions[0];
     const rules = capabilities.interface_levels[form.mode];
+    const eligible = media ? eligibleModels(media, form.mode) : [];
+    const audioOperations = [
+        ...(eligible.some(model => model.speech) ? ["text_to_speech" as const] : []),
+        ...(eligible.some(model => model.music) ? ["text_to_music" as const] : []),
+    ];
+    const audioOperation = form.audioOperation ?? audioOperations[0] ?? "text_to_speech";
+    const matchesAudioOperation = (model: MediaModel) => media?.id !== "audio"
+        || (audioOperation === "text_to_music" ? !!model.music : !!model.speech);
+    const available = eligible.filter(matchesAudioOperation);
     const providers = media?.providers.filter(provider => provider.available && provider.models.some(model =>
-        eligibleModels(media, form.mode).includes(model) && model.selectable_in.includes(form.mode))) ?? [];
+        available.includes(model) && model.selectable_in.includes(form.mode))) ?? [];
     const provider = rules.explicit_provider_selection ? providers.find(item => item.id === form.provider) : undefined;
     const models = provider?.models.filter(model => model.available && model.usable !== false && model.enabled !== false && model.supported_interface_levels.includes(form.mode)
-        && model.selectable_in.includes(form.mode) && model.capabilities.text_to_media && model.capabilities.layout_types.includes("single")) ?? [];
+        && model.selectable_in.includes(form.mode) && model.capabilities.text_to_media && model.capabilities.layout_types.includes("single")
+        && matchesAudioOperation(model)) ?? [];
     const selectedModel = rules.explicit_model_selection ? models.find(model => model.id === form.model) : undefined;
-    const available = media ? eligibleModels(media, form.mode) : [];
     const declaredDefault = media?.automatic_model;
     const automatic = !provider && declaredDefault ? media?.providers
         .find(item => item.id === declaredDefault.provider)?.models.find(item => item.id === declaredDefault.model && available.includes(item)) : undefined;
@@ -111,9 +124,20 @@ export function resolveLabForm(capabilities: MediaCapabilities, form: LabForm) {
         form.resolution && !controls?.resolutions.includes(form.resolution) ? "Choose a resolution supported by the selected model." :
         !sourceAspect && form.aspect && !controls?.aspect_ratios.includes(form.aspect) ? "Choose an aspect ratio supported by the selected model." :
         form.audio && !controls?.audio ? "Choose a model that supports audio, or turn audio off." : null;
-    const speechProvider = provider ?? media?.providers.find(item => item.id === media.default_provider);
-    const speech = media?.id === "audio" ? (selectedModel ?? speechProvider?.models.find(
-        model => model.id === speechProvider.default_model && model.available))?.speech : undefined;
+    const audioProvider = media?.providers.find(item => item.default_model_is_explicit &&
+        item.models.some(model => model.id === item.default_model && available.includes(model)))
+        ?? media?.providers.find(item => item.id === media.default_provider &&
+            item.models.some(model => model.id === item.default_model && available.includes(model)))
+        ?? media?.providers.find(item => item.models.some(model => available.includes(model)));
+    const audioModel = media?.id === "audio" ? (selectedModel ?? (provider ? providerDefault :
+        audioProvider?.models.find(model => model.id === audioProvider.default_model && available.includes(model))
+        ?? available[0])) : undefined;
+    const speech = audioModel?.speech;
+    const music = audioModel?.music;
+    const target = form.music?.duration_seconds;
+    const musicError = music && target !== undefined && (!music.max_target_duration_seconds
+        || !Number.isInteger(target) || target < 1 || target > music.max_target_duration_seconds)
+        ? "Choose a supported target duration for this music model." : null;
     const durationRange = controls?.duration_seconds ?? null;
     // Undefined is an untouched choice. Null is an empty field while editing.
     const duration = durationRange ? (form.duration === undefined ? bounded(5, durationRange) : form.duration) : null;
@@ -129,9 +153,10 @@ export function resolveLabForm(capabilities: MediaCapabilities, form: LabForm) {
         duration,
         count: bounded(form.count, controls?.count ?? null), audio: media?.id === "video" ? (form.audio || !!controls?.native_audio_required) : false,
     };
-    return { mediaOptions, media, providers, provider, models, controls, values, referenceSlots, speech, durationError, videoControlError, sourceAspect,
-        preferredName: automatic?.display_name, providerDefaultAvailable: validDefault,
-        usable: !!media && !!controls && (!!selectedModel || validDefault) && (media.id !== "audio" || !!speech) };
+    return { mediaOptions, media, providers, provider, models, controls, values, referenceSlots,
+        audioOperations, audioOperation, speech, music, musicError, durationError, videoControlError, sourceAspect,
+        preferredName: automatic?.display_name ?? audioModel?.display_name, providerDefaultAvailable: validDefault,
+        usable: !!media && !!controls && (!!selectedModel || validDefault) && (media.id !== "audio" || !!audioModel) };
 }
 
 export function resolveSpeechOptions(capabilities: SpeechCapabilities, options?: SpeechOptions): SpeechOptions {
@@ -142,9 +167,10 @@ export function resolveSpeechOptions(capabilities: SpeechCapabilities, options?:
 }
 
 export function buildMediaRequest(capabilities: MediaCapabilities, form: LabForm): MediaGenerationRequest {
-    const { values, usable, controls, referenceSlots, speech, durationError, videoControlError } = resolveLabForm(capabilities, form);
+    const { values, usable, controls, referenceSlots, speech, music, musicError, durationError, videoControlError } = resolveLabForm(capabilities, form);
     if (!usable) throw new Error("Choose an available media type and a supported model or default.");
     if (durationError || videoControlError) throw new Error(durationError || videoControlError || "Unsupported video option");
+    if (musicError) throw new Error(musicError);
     if (!values.prompt.trim()) throw new Error("Describe what you want to generate.");
     const errors = referenceErrors(form.references, referenceSlots);
     if (errors.length) throw new Error(errors[0]);
@@ -156,6 +182,11 @@ export function buildMediaRequest(capabilities: MediaCapabilities, form: LabForm
     if (values.media === "audio" && speech) return {
         ...base, media_type: "audio", operation: "text_to_speech", output: resolveSpeechOptions(speech, values.speech),
     };
+    if (values.media === "audio" && music) {
+        const { lyrics, ...options } = values.music ?? {};
+        return { ...base, media_type: "audio", operation: "text_to_music",
+            output: { instrumental: true, ...options, ...(lyrics?.trim() ? { lyrics: lyrics.trim() } : {}) } };
+    }
     const aspect = values.aspect ? { aspect_ratio: values.aspect } : {};
     if (values.media === "image") return { ...base, media_type: "image", output: {
         ...aspect, ...(values.purpose ? { purpose: values.purpose } : {}),
@@ -182,6 +213,7 @@ export function resultFromJob(job: JobDetail, execution?: JobExecution, artifact
     const output = record(request.output);
     const metadata = artifact?.metadata ?? {};
     return { job_id: job.job_id, request_id: text(job.input.request_id) ?? undefined, media_type: media,
+        ...(media === "audio" && request.operation === "text_to_music" ? { operation: "text_to_music" as const } : {}),
         status: job.status, prompt: text(record(request.intent).description) ?? text(job.input.prompt) ?? "Prompt unavailable",
         provider: execution?.provider ?? text(metadata.provider) ?? text(selection.provider),
         model: execution?.model ?? text(metadata.model) ?? text(selection.model),

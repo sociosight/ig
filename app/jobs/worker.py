@@ -7,6 +7,8 @@ from app.core.time import utc_now
 from app.db.database import SessionLocal
 from app.db.models import Job, Execution, ImageRequest
 from app.jobs.handlers import get_handler
+from app.jobs.music_lifecycle import fail_music, music_interruption, recover_stale_music
+from ig_core.media.music import MusicProviderError
 from ig_core.execution.result import Completed, Pending
 from ig_core.artifacts.media_metadata import inspect_media
 from app.artifacts.service import artifact_store, persist_media_result, stage_media_result
@@ -54,16 +56,25 @@ def execute_job(job_id: str) -> None:
         ).values(status="running", started_at=utc_now()))
         if claim.rowcount != 1:
             db.rollback()
-            if db.scalar(select(Job.job_id).where(Job.job_id == job_id)) is None:
+            existing = db.execute(select(
+                Job.capability, Job.input_json["request"]["operation"].as_string(), Job.status,
+            ).where(Job.job_id == job_id)).one_or_none()
+            if existing is None:
                 raise RuntimeError(f"Job not found: {job_id}")
             db.rollback()
-            schedule_continuation(job_id)
+            if existing[:2] == ("audio.generate", "text_to_music"):
+                if existing.status in {"running", "cancel_requested"}:
+                    recover_stale_music(db, job_id=job_id)
+            else:
+                schedule_continuation(job_id)
             return
         job = db.scalar(select(Job).where(Job.job_id == job_id))
         execution = create_execution(db, job_id=job_id, tenant_id=job.tenant_id,
             user_id=job.user_id, metadata={"capability": job.capability})
         capability, tenant_id, user_id = job.capability, job.tenant_id, job.user_id
         input_data, execution_id = deepcopy(job.input_json), execution.execution_id
+        is_music = (capability == "audio.generate"
+                    and (input_data.get("request") or {}).get("operation") == "text_to_music")
         if capability in {"video.generate", "audio.generate"}:
             selection = input_data.get("selection") or {}
             execution.provider, execution.model = selection.get("provider"), selection.get("model")
@@ -139,7 +150,7 @@ def execute_job(job_id: str) -> None:
             if not _own_running(db, job_id, execution_id):
                 canceled = acknowledge_cancellation(db, job_id)
                 db.commit()
-                if canceled:
+                if canceled or is_music:
                     return
             else:
                 job = db.scalar(select(Job).where(Job.job_id == job_id).execution_options(populate_existing=True))
@@ -161,6 +172,18 @@ def execute_job(job_id: str) -> None:
                     else:
                         code = "VIDEO_SUBMISSION_UNCERTAIN" if phase == "submitting" else "VIDEO_CHECKPOINT_INVALID"
                     terminal_failure(job, execution, code, utc_now())
+                elif is_music:
+                    if denied:
+                        fail_music(db, job, execution, "NEXUS_AUTHORIZATION_REQUIRED", "NEXUS_AUTHORIZATION_REQUIRED")
+                    elif isinstance(exc, MusicProviderError):
+                        fail_music(db, job, execution, exc.code, str(exc), evidence=exc.evidence)
+                    else:
+                        code, message = music_interruption(execution)
+                        fail_music(db, job, execution, code, f"{code}: {message}")
+                    error_code = execution.metadata_json["error_code"]
+                    db.commit()
+                    logger.info("job.music.failed job_id=%s error_code=%s", job_id, error_code)
+                    return
                 else:
                     message = "NEXUS_AUTHORIZATION_REQUIRED" if denied else str(exc)
                     fail_execution(db, execution, error_message=message)

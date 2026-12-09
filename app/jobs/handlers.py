@@ -1,3 +1,4 @@
+from app.media.music import execute_music_generation
 from app.media.speech import execute_speech_generation
 from app.images.tasks import execute_image_generation
 from app.media.video_tasks import execute_video_generation, resume_video_generation
@@ -21,11 +22,17 @@ def noop(
         }
     )
 
+def execute_audio_generation(input_data, *, tenant_id, user_id):
+    handler = (execute_music_generation if (input_data.get("request") or {}).get("operation") == "text_to_music"
+               else execute_speech_generation)
+    return handler(input_data, tenant_id=tenant_id, user_id=user_id)
+
+
 HANDLERS = {
     "system.noop": noop,
     "image.generate": execute_image_generation,
     "video.generate": execute_video_generation,
-    "audio.generate": execute_speech_generation,
+    "audio.generate": execute_audio_generation,
 }
 
 # Public dispatch is opt-in. Generation handlers are internal orchestration

@@ -40,6 +40,7 @@ export function saveRetentionPolicy(scope: RetentionScope, enabled: boolean, day
 }
 
 export interface GovernedModel {
+    enabled_by_default?: boolean;
     id: string;
     display_name: string;
     known: boolean;

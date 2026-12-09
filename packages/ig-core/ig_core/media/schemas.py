@@ -2,6 +2,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ig_core.media.music import MusicOptions
 from ig_core.media.speech import SpeechOptions
 from ig_core.media.selection import ModelSelectionPolicy
 
@@ -150,7 +151,7 @@ class VideoReference(BaseModel):
 
 class MediaGenerationRequest(BaseModel):
     media_type: MediaType
-    operation: Literal["text_to_speech"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    operation: Literal["text_to_speech", "text_to_music"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     interface_level: InterfaceLevel = "easy"
 
@@ -158,7 +159,7 @@ class MediaGenerationRequest(BaseModel):
 
     intent: MediaIntent
 
-    output: MediaOutputPreferences | VideoOutputPreferences | SpeechOptions = Field(
+    output: MediaOutputPreferences | VideoOutputPreferences | SpeechOptions | MusicOptions = Field(
         default_factory=MediaOutputPreferences,
     )
 
@@ -179,7 +180,12 @@ class MediaGenerationRequest(BaseModel):
         if value.get("media_type") == "audio":
             if set(value) - set(cls.model_fields):
                 raise ValueError("Unsupported audio request fields")
-            value["output"] = SpeechOptions.model_validate(value.get("output", {}))
+            options = MusicOptions if value.get("operation") == "text_to_music" else SpeechOptions
+            if options is MusicOptions:
+                for name, allowed in (("intent", {"description"}), ("advanced", {"provider", "model", "parameters"})):
+                    if isinstance(value.get(name), dict) and set(value[name]) - allowed:
+                        raise ValueError(f"Unsupported music {name} fields")
+            value["output"] = options.model_validate(value.get("output", {}))
         elif value.get("media_type") == "video":
             if set(value) - set(cls.model_fields):
                 raise ValueError("Unsupported video request fields")

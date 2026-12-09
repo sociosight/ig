@@ -1,3 +1,7 @@
+from collections import ChainMap
+
+from ig_core.media.music import MusicProvider
+from ig_core.providers.google.music import GoogleMusicProvider
 from ig_core.media.speech import SpeechProvider
 from ig_core.providers.openai.speech import OpenAISpeechProvider
 from ig_core.providers.runtime import ProviderRuntimeConfig, create_image_adapter, create_video_adapter
@@ -22,7 +26,10 @@ PREFERRED_AUTOMATIC_MODELS = {"video": ("byteplus", BytePlusSeedanceVideoProvide
 DEFAULT_IMAGE_PROVIDER = "openai"
 IMAGE_PROVIDERS = {"openai": OpenAIImageProvider, "google": GoogleImageProvider}
 SPEECH_PROVIDERS: dict[str, type[SpeechProvider]] = {"openai": OpenAISpeechProvider}
-MEDIA_PROVIDERS = {"image": IMAGE_PROVIDERS, "video": VIDEO_PROVIDERS, "audio": SPEECH_PROVIDERS}
+MUSIC_PROVIDERS: dict[str, type[MusicProvider]] = {"google": GoogleMusicProvider}
+MEDIA_PROVIDERS = {
+    "image": IMAGE_PROVIDERS, "video": VIDEO_PROVIDERS, "audio": ChainMap(MUSIC_PROVIDERS, SPEECH_PROVIDERS),
+}
 
 
 def image_provider_registration(provider: str) -> type[ImageProviderAdapter]:

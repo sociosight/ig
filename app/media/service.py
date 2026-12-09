@@ -89,6 +89,19 @@ def submit_media_generation(
         raise MediaCapabilityNotAvailableError(CAPABILITIES["audio"])
     validate_media_request(request)
 
+    if request.media_type == "audio" and request.operation == "text_to_music":
+        from app.media.music import prepare_music
+
+        selection, payload, audit = prepare_music(db, request, tenant_id=tenant_id, user_id=user_id)
+        job = create_job(
+            db, capability="audio.generate", tenant_id=tenant_id, user_id=user_id,
+            defer_dispatch=defer_dispatch, work_origin=work_origin,
+            input_data={"request_version": "1", "media_type": "audio",
+                        "request": request.model_dump(), "music": payload,
+                        "selection": selection, "selection_audit": audit},
+        )
+        return MediaSubmission("audio", job.job_id, job.status, job.job_id)
+
     if request.media_type == "audio":
         from app.media.speech import SpeechRequestError, select_speech, speech_request
 

@@ -46,7 +46,8 @@ def media_capabilities(db: Session, *, tenant_id: str, configurations=None) -> M
                     supported_interface_levels=list(model.supported_interface_levels),
                     selectable_in=[level for level in EXPLICIT_SELECTION_LEVELS if level in model.supported_interface_levels]
                         if available and model.technical else [],
-                    speech=model.speech, capabilities=model.capabilities.model_copy(deep=True), use_cases=list(model.use_cases)))
+                    speech=model.speech, music=model.music, enabled_by_default=model.enabled_by_default,
+                    capabilities=model.capabilities.model_copy(deep=True), use_cases=list(model.use_cases)))
             default_model = policy.default if policy else None
             providers.append(ProviderCapability(
                 id=provider_id, display_name=metadata.display_name, configured=configured, enabled=enabled,
