@@ -1,10 +1,10 @@
 """Administrative contracts for the adapters registered in this application."""
 
-import re
 from dataclasses import dataclass
 from typing import Literal
 
 from app.media.model_governance import ModelGovernanceError
+from ig_core.providers.alibaba.happywan import MODEL_STUDIO_ORIGIN as _ALIBABA_ORIGIN
 from ig_core.providers.byteplus.video import BASE_URL as BYTEPLUS_ORIGIN
 from ig_core.providers.kling.video import BASE_URL as KLING_ORIGIN
 
@@ -30,14 +30,6 @@ SETTING_FIELDS = {
     "kling": (ProviderField("base_url", "Kling HTTPS origin", choices=(KLING_ORIGIN,)),),
 }
 GOVERNANCE_FIELDS = {"enabled_models", "default_models", "default_model"}
-
-# Workspace-scoped public Model Studio endpoints. Exact matching excludes
-# credentials, ports, redirects encoded in a path, and internal hostnames.
-_ALIBABA_ORIGIN = re.compile(
-    r"https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\."
-    r"(?:ap-southeast-1|ap-northeast-1|cn-beijing|cn-hongkong|eu-central-1|us-east-1)\.maas\.aliyuncs\.com/?"
-)
-
 
 def valid_credential(value):
     return (

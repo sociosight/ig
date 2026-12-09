@@ -12,7 +12,8 @@ export function GenerationControls({ media, controls, purposes, values, sourceAs
                 {purposes.map(value => <option key={value} value={value}>{humanize(value)}</option>)}
             </select>
         </label>}
-        {sourceAspect && <p>The video uses the first-frame image’s aspect ratio.</p>}
+        {sourceAspect && <p>{controls.reference_roles.includes("last_frame")
+            ? "Aspect ratio is adaptive for the selected frame inputs." : "The video uses the first-frame image’s aspect ratio."}</p>}
         {!sourceAspect && controls.aspect_ratios.length > 0 && <label>Aspect ratio
             <select value={values.aspect} onChange={event => onChange({ aspect: event.target.value })}>
                 {values.aspect && !controls.aspect_ratios.includes(values.aspect) &&

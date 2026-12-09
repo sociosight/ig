@@ -1,4 +1,4 @@
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -131,9 +131,12 @@ class MediaAdvancedOptions(BaseModel):
     )
 
 
+VideoDurationSeconds = Annotated[int, Field(ge=1, le=86400, strict=True)]
+
+
 class VideoOutputPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    duration_seconds: int = Field(default=5, ge=1, le=86400, strict=True)
+    duration_seconds: VideoDurationSeconds = 5
     aspect_ratio: str | None = Field(default="16:9", pattern=r"^[0-9]{1,3}:[0-9]{1,3}$")
     resolution: str = Field(default="720p", min_length=1, max_length=32)
     audio: bool = Field(default=False, strict=True)

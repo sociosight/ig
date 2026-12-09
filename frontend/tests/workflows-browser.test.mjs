@@ -60,6 +60,19 @@ mediaCapabilities.media_types.push({ id: 'video', available: true, default_provi
         }],
     }],
 });
+const happywanVideo = mediaCapabilities.media_types.find(item => item.id === 'video');
+const happywanControls = {
+    ...happywanVideo.providers[0].models[0].capabilities,
+    aspect_ratios: ['16:9', '21:9'], resolutions: ['480p', '720p', '1080p'], native_audio_required: false,
+};
+happywanVideo.providers.push({
+    id: 'alibaba', display_name: 'Alibaba', available: true, default_model: 'wan3.0-video',
+    default_model_available: true, models: ['wan3.0-video', 'happywan', 'happywan-prime'].map(id => ({
+        id, display_name: id, available: true, usable: true, automatic_selection: false,
+        selectable_in: ['hard'], supported_interface_levels: ['hard'], technical: null,
+        capabilities: { ...happywanControls, duration_seconds: { min: 2, max: id === 'wan3.0-video' ? 30 : 45 } },
+    })),
+});
 const step = (operation, output, models, requires_image = false) => ({ operation, output, models, requires_image });
 const presets = [
     { id: 'single_generation', label: 'Single generation', available: true,
@@ -403,5 +416,29 @@ test("Composition Lab submits a deterministic plan and stops polling after publi
         assert.equal(await evaluate("document.querySelectorAll('.workflow-lab a[download]').length"), 3);
         await delay(2100);
         assert.equal(await evaluate("window.compositionPolls"), 2);
+    });
+});
+
+test("Generation Lab submits native 45 seconds for both Alibaba models", { skip: !browser }, async t => {
+    await withLab(t, async ({ evaluate, wait, click, change }) => {
+        await wait("Array.from(document.querySelectorAll('button')).some(button => button.textContent.trim() === 'Video')");
+        await click("Video");
+        await click("Hard");
+        await wait("document.querySelector('.provider-controls select option[value=alibaba]')");
+        await change(".provider-controls select", "alibaba");
+        await wait("document.querySelector('.provider-controls select option[value=happywan]')");
+        await change(".lab-form textarea", "A wide shot of a harbor.");
+        for (const model of ["happywan", "happywan-prime"]) {
+            await change(".provider-controls label:nth-of-type(2) select", model);
+            await wait("document.querySelector('input[type=number][max=\"45\"]')");
+            const field = 'input[type=number][max="45"]';
+            await change(field, "45");
+            await click("Generate video");
+            await wait(`window.videoRequest?.selection_policy.candidates[0].model === "${model}"`);
+            assert.equal(await evaluate("window.videoRequest.output.duration_seconds"), 45);
+        }
+        await change(".provider-controls label:nth-of-type(2) select", "wan3.0-video");
+        await wait("document.body.textContent.includes('Enter a whole number between 2 and 30 seconds.')");
+        assert.equal(await evaluate("document.querySelector('input[type=number][max=\"30\"]').value"), "45");
     });
 });

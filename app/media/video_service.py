@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.artifacts.storage.provider import artifact_store
 from app.media.model_governance import ModelGovernanceError, automatic_model_priority, model_policy, registered_model, resolve_model
-from ig_core.media.validation import MediaRequestValidationError
+from ig_core.media.validation import MediaRequestValidationError, video_operation
 from app.media.providers.registry import VIDEO_PROVIDERS, create_video_provider, video_provider_registration
 from ig_core.providers.video import ResolvedVideoReference, VideoProviderConfigurationError
 from ig_core.media.schemas import MediaGenerationRequest
@@ -81,7 +81,7 @@ def resolved_video_request(request, selection):
     output = {}
     if "audio" not in request.output.model_fields_set and controls.native_audio_required:
         output["audio"] = True
-    if controls.first_frame_aspect_from_source and any(ref.role == "first_frame" for ref in request.references):
+    if controls.first_frame_aspect_from_source and video_operation(ref.role for ref in request.references) == "image_to_video":
         output["aspect_ratio"] = None
     return request.model_copy(update={"output": request.output.model_copy(update=output)}) if output else request
 

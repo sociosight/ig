@@ -125,3 +125,17 @@ test("request builder compiles selected spans but passes raw unselected @text un
         assert.equal(buildMediaRequest(caps, { ...INITIAL_FORM, media, prompt: "@unselected" }).intent.description, "@unselected");
     }
 });
+
+test("numbered image mentions use submitted reference order across semantic roles", () => {
+    const images = { ...slot, roles: ["character", "environment"], prompt_label: "Image",
+        exclusive_group: "references", strengths: [] };
+    const first = { ...video, exclusive_group: "frames" };
+    const hero = artifact("hero", "hero.png");
+    const road = artifact("road", "road.png");
+    const refs = r.attachArtifact(hero, [], images, "character");
+    const text = insert(draft("Place @road", refs), road, "environment", [images]);
+    assert.equal(m.compilePrompt(text, [images]), "Place Image 2");
+    assert.equal(m.compilePrompt({ ...text, references: text.references.toReversed() }, [images]), "Place Image 1");
+    const frame = r.attachArtifact(artifact("frame"), refs, first);
+    assert.match(r.referenceErrors(frame, [first, images])[0], /separately/);
+});

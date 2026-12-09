@@ -37,7 +37,10 @@ def media_capabilities(db: Session, *, tenant_id: str, configurations=None) -> M
             models = []
             for model in metadata.models:
                 model_enabled = model.id in allowed
-                available = bool(configured and enabled and model_enabled and model_is_current(model))
+                model_configured = configured and (
+                    media_type != "video" or adapter.configuration_is_valid_for_model(config, model.id)
+                )
+                available = bool(model_configured and enabled and model_enabled and model_is_current(model))
                 models.append(ModelCapability(
                     id=model.id, display_name=model.display_name, enabled=model_enabled, lifecycle=model.lifecycle,
                     automatic_selection=model.automatic_selection,

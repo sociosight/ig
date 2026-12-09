@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import Field
 
 from ig_core.media.selection import ModelSelectionPolicy
+from ig_core.media.schemas import VideoDurationSeconds
 from ig_core.media.speech import SpeechCapabilities, SpeechGenerationRequest, SpeechOptions
 from ig_core.media.technical import InputRole
 from ig_core.workflows import (
@@ -32,6 +33,7 @@ class WorkflowSubmission(Contract):
     voice_selection: ModelConstraint | None = None
     selection_policy: ModelSelectionPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
     voice_selection_policy: ModelSelectionPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+    duration_seconds: VideoDurationSeconds | None = Field(default=None, exclude_if=lambda value: value is None)
     speech: SpeechOptions | None = Field(default=None, exclude_if=lambda value: value is None)
     correlation_id: str | None = Field(default=None, min_length=1, max_length=128)
 
@@ -113,7 +115,8 @@ def build_workflow(db, tenant_id, request: WorkflowSubmission) -> GenerationWork
                              speech=request.speech if request.voice_selection_policy else speech_options(voice_model, request.dialogue))
         video_model = select("image_audio_to_video", request.selection)
         video = WorkflowStep(step_id="video", operation="image_audio_to_video", output="video",
-                             dependencies=("voice",), selection=None if request.selection_policy else video_model,
+                             dependencies=("voice",), duration_seconds=request.duration_seconds,
+                             selection=None if request.selection_policy else video_model,
                              selection_policy=request.selection_policy,
                              inputs={"prompt": TextInput(value=request.prompt),
                                      "first_frame": ArtifactInput(media_type="image", role="first_frame",
@@ -138,4 +141,5 @@ def build_workflow(db, tenant_id, request: WorkflowSubmission) -> GenerationWork
     if operation == "text_to_speech" and selection:
         speech = speech_options(selection, request.prompt)
     return GenerationWorkflow(steps=(WorkflowStep(step_id="generation", operation=operation, inputs=inputs,
-                              output=output, selection=selection, selection_policy=request.selection_policy, speech=speech),))
+                              output=output, selection=selection, selection_policy=request.selection_policy,
+                              duration_seconds=request.duration_seconds, speech=speech),))

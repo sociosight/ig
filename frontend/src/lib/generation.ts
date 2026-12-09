@@ -22,7 +22,7 @@ export function videoOperation(references: Attachment[]) {
     if (references.some(ref => ref.role === "voice_track")) {
         return references.some(ref => ref.role !== "voice_track") ? "image_audio_to_video" : "audio_to_video";
     }
-    if (references.some(ref => ref.role !== "first_frame")) return "reference_to_video";
+    if (references.some(ref => ref.role !== "first_frame" && ref.role !== "last_frame")) return "reference_to_video";
     return references.length ? "image_to_video" : "text_to_video";
 }
 

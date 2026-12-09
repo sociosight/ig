@@ -14,6 +14,8 @@ export interface ReferenceInputSlot {
     max_image_edge?: number;
     min_image_aspect?: number;
     max_image_aspect?: number;
+    exclusive_group?: string;
+    prompt_label?: string;
     strengths: ("loose" | "normal" | "strong")[];
 }
 export interface TechnicalCapabilities {

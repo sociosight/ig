@@ -127,7 +127,7 @@ def video_operation(roles):
     roles = tuple(roles)
     if "voice_track" in roles:
         return "image_audio_to_video" if any(role != "voice_track" for role in roles) else "audio_to_video"
-    if any(role != "first_frame" for role in roles):
+    if any(role not in {"first_frame", "last_frame"} for role in roles):
         return "reference_to_video"
     return "image_to_video" if roles else "text_to_video"
 
@@ -207,7 +207,9 @@ def validate_model_capabilities(request: MediaGenerationRequest, metadata: "Mode
     source_aspect = (request.media_type == "video" and controls.first_frame_aspect_from_source
                      and operation == "image_to_video")
     if source_aspect and ratio is not None and "aspect_ratio" in request.output.model_fields_set:
-        raise MediaRequestValidationError("This model uses the first-frame image aspect ratio", code="ASPECT_RATIO_UNSUPPORTED")
+        message = ("This model uses adaptive aspect ratio for frame inputs" if "last_frame" in controls.reference_roles
+                   else "This model uses the first-frame image aspect ratio")
+        raise MediaRequestValidationError(message, code="ASPECT_RATIO_UNSUPPORTED")
     if request.media_type == "video" and ratio is None and not source_aspect:
         raise MediaRequestValidationError("An explicit video aspect ratio is required", code="ASPECT_RATIO_UNSUPPORTED")
     if not source_aspect and ratio is not None and ratio not in controls.aspect_ratios:
@@ -218,7 +220,8 @@ def validate_model_capabilities(request: MediaGenerationRequest, metadata: "Mode
     duration = getattr(request.output, "duration_seconds", None)
     if duration is not None and (controls.duration_seconds is None or not
         controls.duration_seconds.min <= duration <= controls.duration_seconds.max):
-        raise MediaRequestValidationError("Unsupported model duration", code="DURATION_UNSUPPORTED")
+        raise MediaRequestValidationError(f"Unsupported model duration. Enter {controls.duration_seconds.min}–{controls.duration_seconds.max} seconds."
+            if controls.duration_seconds else "This model does not accept a duration", code="DURATION_UNSUPPORTED")
     resolution = getattr(request.output, "resolution", None)
     if resolution is not None and resolution not in controls.resolutions:
         raise MediaRequestValidationError("Unsupported model resolution", code="RESOLUTION_UNSUPPORTED")
@@ -257,6 +260,10 @@ def validate_reference_shape(references, slots):
             raise MediaRequestValidationError("Unsupported reference strength", code="REFERENCE_STRENGTH_UNSUPPORTED")
         counts[slot.name] += 1
         selected.append((values, slot))
+    groups = {slot.exclusive_group for _, slot in selected if slot.exclusive_group is not None}
+    if len(groups) > 1:
+        raise MediaRequestValidationError("Frame inputs and reference images must be submitted separately",
+                                          code="REFERENCE_SLOT_UNSUPPORTED")
     for slot in slots:
         if not slot.min_count <= counts[slot.name] <= slot.max_count:
             raise MediaRequestValidationError("Unsupported reference count for input slot", code="REFERENCE_COUNT_UNSUPPORTED")

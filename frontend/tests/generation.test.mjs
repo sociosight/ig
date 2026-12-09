@@ -264,3 +264,18 @@ test("music uses its own capability, defaults to instrumental, and preserves tar
     audio.providers = [provider("music-provider", [music])];
     assert.equal(buildMediaRequest(caps, form({ media: "audio" })).operation, "text_to_music");
 });
+
+test("explicit 45-second models keep their duration when selected and flag incompatible switches", () => {
+    const catalog = capabilities();
+    const provider = catalog.media_types.find(item => item.id === "video").providers[0];
+    for (const id of ["happywan", "happywan-prime"]) {
+        provider.models.push(model(id, { ...provider.models[0].capabilities, duration_seconds: { min: 2, max: 45 } }));
+        const base = form({ media: "video", mode: "hard", provider: "motion", model: id });
+        assert.equal(resolveLabForm(catalog, base).values.duration, 5);
+        assert.equal(buildMediaRequest(catalog, { ...base, duration: 45 }).output.duration_seconds, 45);
+        assert.throws(() => buildMediaRequest(catalog, { ...base, duration: 46 }), /2 and 45/);
+        const changed = resolveLabForm(catalog, { ...base, model: "v", duration: 45 });
+        assert.equal(changed.values.duration, 45);
+        assert.match(changed.durationError, /2 and 30/);
+    }
+});

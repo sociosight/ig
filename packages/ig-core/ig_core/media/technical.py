@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 MediaKind = Literal["text", "image", "video", "audio"]
 InputRole = Literal["reference", "character", "outfit", "style", "pose", "composition",
-                    "environment", "previous_output", "first_frame", "voice_track"]
+                    "environment", "previous_output", "first_frame", "last_frame", "voice_track"]
 GenerationOperation = Literal[
     "text_to_image", "image_to_image", "reference_image_conditioning",
     "multi_reference_conditioning", "text_to_video", "image_to_video",
@@ -31,6 +31,8 @@ class ReferenceInputSlot(BaseModel):
     media_types: tuple[MediaKind, ...] = Field(min_length=1)
     mime_types: tuple[str, ...] = Field(min_length=1)
     roles: tuple[InputRole, ...] = Field(min_length=1)
+    exclusive_group: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    prompt_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
     min_count: int = Field(default=0, ge=0)
     max_count: int = Field(ge=1)
     max_bytes: int = Field(gt=0)

@@ -76,6 +76,10 @@ class VideoProviderAdapter(ABC):
         return selected
 
     @classmethod
+    def configuration_is_valid_for_model(cls, config: dict, model: str) -> bool:
+        return cls.configuration_is_valid(config)
+
+    @classmethod
     @abstractmethod
     def from_config(cls, *, credentials: dict[str, str], config: dict, model: str):
         ...

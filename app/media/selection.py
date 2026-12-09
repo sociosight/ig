@@ -61,6 +61,8 @@ def evaluate_model(db, request, provider, adapter, model, row, reference_rows):
     config = row.config_json if row else None
     configured = bool(row and row.encrypted_credentials and isinstance(config, dict)
                       and adapter.configuration_is_valid(config))
+    if configured and request.media_type == "video":
+        configured = adapter.configuration_is_valid_for_model(config, model.id)
     provider_enabled = bool(row and row.enabled)
     model_enabled = False
     if not configured:

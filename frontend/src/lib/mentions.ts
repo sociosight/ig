@@ -84,7 +84,12 @@ export function compilePrompt(draft: MentionDraft, slots: ReferenceInputSlot[]):
     for (const mention of [...draft.mentions].reverse()) {
         const index = draft.references.findIndex(ref => ref.artifact_id === mention.artifact_id);
         const ref = draft.references[index];
-        const label = ref.role === "first_frame" ? `first frame (reference image ${index + 1})` : `reference ${ref.artifact.media_type} ${index + 1}`;
+        const slot = slots.find(candidate => candidate.roles.includes(ref.role));
+        const roleIndex = slot?.prompt_label
+            ? draft.references.slice(0, index + 1).filter(item => slot.roles.includes(item.role)).length : index + 1;
+        const label = slot?.prompt_label ? `${slot.prompt_label} ${roleIndex}`
+            : ref.role === "first_frame" || ref.role === "last_frame"
+                ? `${ref.role.replace("_", " ")} (reference image ${index + 1})` : `reference ${ref.artifact.media_type} ${index + 1}`;
         result = result.slice(0, mention.start) + label + result.slice(mention.end);
     }
     return result.trim();

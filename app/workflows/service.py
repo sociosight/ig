@@ -108,7 +108,8 @@ def submit_step(db, row, step, references, *, accepted_candidate=None):
         "selection_policy": step.selection_policy,
         "references": references,
         **({"operation": step.operation, "output": step.speech.model_dump() if step.speech else {}}
-           if step.operation == "text_to_speech" else {}),
+           if step.operation == "text_to_speech"
+           else {"output": {"duration_seconds": step.duration_seconds}} if step.duration_seconds is not None else {}),
     })
     return submit_media_generation(request, db=db, tenant_id=row.tenant_id,
                                    user_id=row.user_id, defer_dispatch=True, work_origin=stored_origin(row),

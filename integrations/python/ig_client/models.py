@@ -1,6 +1,6 @@
 """Public wire views only. Provider constraints remain owned by IG discovery."""
 from dataclasses import dataclass, field
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 JobState = Literal["queued", "running", "waiting", "polling", "cancel_requested",
                    "canceled", "completed", "failed"]
@@ -21,6 +21,8 @@ class ReferenceSlot(TypedDict):
     max_count: int
     max_bytes: int
     strengths: list[str]
+    exclusive_group: NotRequired[str]
+    prompt_label: NotRequired[str]
 
 
 class TechnicalCapabilities(TypedDict, total=False):
@@ -33,6 +35,7 @@ class TechnicalCapabilities(TypedDict, total=False):
     reference_mime_types: list[str]
     output_mime_types: list[str]
     max_prompt_characters: int | None
+    output_frame_rate: int
 
 
 class IntegerRange(TypedDict):

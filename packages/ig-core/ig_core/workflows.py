@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from ig_core.media.schemas import MediaType
+from ig_core.media.schemas import MediaType, VideoDurationSeconds
 from ig_core.media.selection import ModelSelectionPolicy
 from ig_core.media.speech import SpeechOptions
 from ig_core.media.technical import GenerationOperation, InputRole, TechnicalCapabilities
@@ -72,6 +72,7 @@ class WorkflowStep(Contract):
     selection: ModelConstraint | None = None
     selection_policy: ModelSelectionPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
     output: MediaType
+    duration_seconds: VideoDurationSeconds | None = Field(default=None, exclude_if=lambda value: value is None)
     speech: SpeechOptions | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
@@ -81,6 +82,8 @@ class WorkflowStep(Contract):
         if self.speech is not None and self.operation != "text_to_speech":
             raise ValueError("Speech options require text_to_speech")
         output, media = SIGNATURES[self.operation]
+        if self.duration_seconds is not None and output != "video":
+            raise ValueError("Duration requires a video operation")
         references = [item for item in self.inputs.values() if isinstance(item, ArtifactBinding)]
         if (not isinstance(self.inputs.get("prompt"), TextInput)
                 or sum(isinstance(item, TextInput) for item in self.inputs.values()) != 1):

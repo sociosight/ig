@@ -30,6 +30,11 @@ export function attachmentError(reference: Attachment, slots: ReferenceInputSlot
 }
 export function referenceErrors(references: Attachment[], slots: ReferenceInputSlot[]): string[] {
     const errors = references.flatMap(ref => { const error = attachmentError(ref, slots); return error ? [error] : []; });
+    const groups = new Set(references.flatMap(ref => {
+        const group = slots.find(slot => slot.roles.includes(ref.role))?.exclusive_group;
+        return group ? [group] : [];
+    }));
+    if (groups.size > 1) errors.push("Frame inputs and reference images must be submitted separately.");
     for (const slot of slots) {
         const count = references.filter(ref => slot.roles.includes(ref.role)).length;
         if (count < slot.min_count) errors.push(`${slot.name}: attach at least ${slot.min_count} reference(s).`);

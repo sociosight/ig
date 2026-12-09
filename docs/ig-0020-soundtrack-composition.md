@@ -73,6 +73,8 @@ Artifact metadata records both source IDs, hashes and sizes, the validated plan/
 
 ## Validation and acceptance
 
+The owner confirmed successful hosted soundtrack composition on Preview commit `c106b0ab778911038e3d8fec41eedd3d9427fde0`. IG#0020 is OWNER_ACCEPTED. Hosted worker timing, resource limits and largest supported inputs remain independently unverified.
+
 Local synthetic fixtures established packet and decoded-frame picture preservation, native aspect/rotation/color handling, range delivery and sample-domain audio checks. The 30-second 1280×720 H.264 fixture used 2,700,019 video bytes and 192,044 music bytes, returned 3,161,843 output bytes, and rendered in 4.5 seconds. The 60-second 1920×1080 HEVC fixture used 817,055 video bytes and 192,044 music bytes, returned 1,738,901 output bytes, and rendered in 8.1 seconds. The launcher reported child peak RSS of approximately 91 MiB and 302 MiB respectively. These fixtures bound duration and resolution locally. Hosted callback performance and largest byte-sized inputs remain to be measured.
 
 For hosted acceptance, sign into the Preview tenant that owns an existing Wan clip with original audio and a Lyria instrumental. Before and after composition, compare both source hashes and verify that the output preserves native picture, has correct producer and input lineage, and plays and seeks over authenticated ranges. Listen for both source audio and music, transitions and the explicitly specified duck. Record Job timestamps, composition metadata and storage byte counts. Check the Execution's absence of provider/model selection and verify provider usage remains unchanged. This test needs only existing Artifacts.
