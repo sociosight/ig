@@ -36,6 +36,8 @@ Generation Lab exposes Speech and Music within Audio. Music uses the model catal
 
 ## Preview release and acceptance
 
+Preview deployed at `de4dbad85b48bf892619b993694cd8c93df4ac02` and the owner confirmed live Lyria generation. The detailed instrumental listening and billing checks and separate vocal acceptance below remain unverified.
+
 The reviewed baseline is `d89b74159f5f24e4da7a8d4bf12cc61ae1c61a15` on `vercel-preview`. IG#0018 retains its own hosted acceptance. IG#0019 changes `ig-core` to `0.4.0`; the API and queue subscriber use the same locked package path. The current Job, Execution, provider configuration and Artifact schemas cover this release. No migration is required.
 
 1. For the owner-approved release, confirm the reviewed commit is a descendant of the current `vercel-preview` head and advance the branch by fast-forward. Confirm `NEXUS_TENANCY_MODE=legacy` and the branch-scoped `VERCEL_FORCE_NO_BUILD_CACHE` setting in the connected IG Preview project. Verify the READY deployment matches the pushed commit and that `ig-rust.vercel.app` resolves to it. Inspect the build logs for cache bypass, the `ig-core==0.4.0` lockfile install, both services and the `ig-jobs` subscriber. Confirm the Preview queue, database and Blob scope before live acceptance.

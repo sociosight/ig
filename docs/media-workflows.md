@@ -65,3 +65,7 @@ Kling 4.0 supports the single-step text, first-frame, and image-reference video 
 ### Step model selection
 
 A step can supply `selection_policy` with AUTO, ordered PREFERRED candidates, or an exact LOCKED candidate. Preset submissions accept `selection_policy` for the generation or video step and `voice_selection_policy` for the voice step. The engine evaluates the normalized request when step inputs resolve. A completed step retains its Artifacts. A retry uses the previous Job's accepted provider/model when available. Workflow detail exposes the selection decision and any later rejection. See [Media model selection](media-model-selection.md).
+
+## Deterministic soundtrack composition
+
+Composition Lab at `/composition` submits `soundtrack.compose` as an independent deterministic Job. CastleFlow can submit the versioned plan to IG or call `ig-core` directly with authorized source files. Both paths take an existing video and music Artifact and produce a separately downloadable MP4. [Soundtrack plan, limits and acceptance](ig-0020-soundtrack-composition.md)

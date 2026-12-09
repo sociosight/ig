@@ -9,6 +9,8 @@ from app.db.models import Job, Execution, ImageRequest
 from app.jobs.handlers import get_handler
 from app.jobs.music_lifecycle import fail_music, music_interruption, recover_stale_music
 from ig_core.media.music import MusicProviderError
+from ig_core.media.soundtrack import OPERATION as SOUNDTRACK_OPERATION, SoundtrackError
+from app.media.soundtrack import require_soundtrack_sources
 from ig_core.execution.result import Completed, Pending
 from ig_core.artifacts.media_metadata import inspect_media
 from app.artifacts.service import artifact_store, persist_media_result, stage_media_result
@@ -65,6 +67,10 @@ def execute_job(job_id: str) -> None:
             if existing[:2] == ("audio.generate", "text_to_music"):
                 if existing.status in {"running", "cancel_requested"}:
                     recover_stale_music(db, job_id=job_id)
+            elif existing.capability == SOUNDTRACK_OPERATION:
+                if existing.status in {"running", "cancel_requested"}:
+                    from app.jobs.soundtrack_recovery import recover_stale_soundtracks
+                    recover_stale_soundtracks(db, job_id=job_id)
             else:
                 schedule_continuation(job_id)
             return
@@ -97,7 +103,10 @@ def execute_job(job_id: str) -> None:
             result = get_handler(capability)(input_data, tenant_id=tenant_id, user_id=user_id)
             if isinstance(result, Completed) and result.artifact is not None:
                 check_cancellation()
-                properties = inspect_media(result.artifact.data, result.artifact.media_type)
+                if capability == SOUNDTRACK_OPERATION:
+                    properties = result.metadata["composition"]["properties"]
+                else:
+                    properties = inspect_media(result.artifact.data, result.artifact.media_type)
                 check_work_authorization()
                 writer = select_write_store(db, tenant_id=tenant_id, user_id=user_id, managed_store=artifact_store)
                 db.rollback()
@@ -118,6 +127,8 @@ def execute_job(job_id: str) -> None:
         job = db.scalar(select(Job).where(Job.job_id == job_id).execution_options(populate_existing=True))
         execution = db.get(Execution, execution_id, populate_existing=True)
         if staged is not None:
+            if capability == SOUNDTRACK_OPERATION:
+                require_soundtrack_sources(db, input_data, tenant_id, user_id)
             artifact = persist_media_result(
                 db, payload=result.artifact, storage_uri=staged[0], filename=staged[1],
                 tenant_id=tenant_id, user_id=user_id, provider=result.provider, model=result.model,
@@ -186,6 +197,9 @@ def execute_job(job_id: str) -> None:
                     return
                 else:
                     message = "NEXUS_AUTHORIZATION_REQUIRED" if denied else str(exc)
+                    if capability == SOUNDTRACK_OPERATION and not denied and not isinstance(exc, SoundtrackError):
+                        message = "Soundtrack processing or publication failed"
+                        logger.warning("soundtrack.failed job_id=%s error_type=%s", job_id, type(exc).__name__)
                     fail_execution(db, execution, error_message=message)
                     job.status = "failed"
                     job.error_message = message
@@ -197,6 +211,8 @@ def execute_job(job_id: str) -> None:
                         ImageRequest.status == "generating",
                     ).values(status="failed"))
                 db.commit()
+                if capability == SOUNDTRACK_OPERATION:
+                    return
         raise
     finally:
         db.close()

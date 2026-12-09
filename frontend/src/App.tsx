@@ -5,6 +5,7 @@ import { getTenantInfo } from "./api/tenantSettings";
 import { workspaceView, workspacePath, type WorkspaceView } from "./lib/settingsNavigation";
 import { AuthScreen } from "./components/AuthScreen";
 import { GenerationLab } from "./components/GenerationLab";
+import { CompositionLab } from "./components/CompositionLab";
 import { WorkflowLab } from "./components/WorkflowLab";
 import { Jobs } from "./components/Jobs";
 import { Executions } from "./components/Executions";
@@ -46,6 +47,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
             <nav className="app-nav" aria-label="Main navigation">
                 <button className={view === "generate" ? "active" : ""} aria-current={view === "generate" ? "page" : undefined} onClick={() => navigate("generate")}>Generate</button>
                 <button className={view === "workflows" ? "active" : ""} aria-current={view === "workflows" ? "page" : undefined} onClick={() => navigate("workflows")}>Workflow Lab</button>
+                <button className={view === "composition" ? "active" : ""} aria-current={view === "composition" ? "page" : undefined} onClick={() => navigate("composition")}>Composition Lab</button>
                 <button className={view === "jobs" ? "active" : ""} aria-current={view === "jobs" ? "page" : undefined} onClick={() => { navigate("jobs"); feed.refresh(); }}>Jobs</button>
                 <button className={view === "executions" ? "active" : ""} aria-current={view === "executions" ? "page" : undefined} onClick={() => navigate("executions")}>Executions</button>
                 <div className="settings-nav" role="group" aria-label="Settings">
@@ -68,6 +70,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => Promise<voi
                     onRefresh={feed.refresh} onAccepted={feed.accepted} />
             </section>
             {view === "workflows" && <WorkflowLab />}
+            {view === "composition" && <CompositionLab />}
             {view === "jobs" && <Jobs jobs={feed.data.jobs} error={feed.error} loading={feed.loading} onRefresh={feed.refresh} />}
             {view === "executions" && <Executions />}
             {view === "storage" && <div className="settings-page"><header className="settings-heading"><h1>My Settings</h1><p>Your personal storage and integrations.</p></header><div className="settings-card"><StorageSettings /></div></div>}

@@ -26,7 +26,7 @@ def stage_media_result(payload: ArtifactPayload, *, writer: ArtifactStore) -> tu
 
 def persist_media_result(
     db: Session, *, payload: ArtifactPayload, storage_uri: str, filename: str,
-    tenant_id: str, user_id: str, provider: str, model: str,
+    tenant_id: str, user_id: str, provider: str | None, model: str | None,
     job_id: str | None = None, execution_id: str | None = None, inputs=(), media_properties: dict | None = None,
 ) -> Artifact:
     """Persist a staged result in the caller's fenced completion transaction."""

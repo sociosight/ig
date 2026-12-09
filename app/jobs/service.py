@@ -20,7 +20,7 @@ def create_job(
     input_data: dict,
     tenant_id: str,
     user_id: str | None = None,
-    *, defer_dispatch: bool = False, work_origin=None,
+    *, defer_dispatch: bool = False, work_origin=None, job_id: str | None = None,
 ) -> Job:
     # Serialize input admission with retention fencing, including legacy image jobs.
     from app.db.models import Tenant, Artifact
@@ -34,7 +34,7 @@ def create_job(
         if artifact is None or artifact.cleanup_started_at is not None or artifact.content_removed_at is not None:
             raise MediaRequestValidationError("Reference artifact content is unavailable")
     job = Job(
-        job_id=str(uuid.uuid4()),
+        job_id=job_id or str(uuid.uuid4()),
         tenant_id=tenant_id,
         user_id=user_id,
         capability=capability,

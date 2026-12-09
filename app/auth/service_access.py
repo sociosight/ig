@@ -20,6 +20,8 @@ ROUTE_SCOPES = {
     ("POST", "app.api.editor.create_editor_session"): ("editor:launch", "/v2/editor/sessions"),
     ("POST", "app.api.media.inspect_selection"): ("media:discover", "/v2/media/selection"),
     ("GET", "app.api.media.get_media_capabilities"): ("media:discover", "/v2/media/capabilities"),
+    ("GET", "app.api.soundtrack.get_composition_capabilities"): ("media:discover", "/v2/media/compositions/capabilities"),
+    ("POST", "app.api.soundtrack.create_soundtrack"): ("media:compose", "/v2/media/compositions/soundtrack"),
     ("POST", "app.api.media.generate_media"): ("media:generate", "/v2/media/generations"),
     ("GET", "app.api.jobs.list_jobs"): ("jobs:read", "/v2/jobs"),
     ("GET", "app.api.jobs.read_job"): ("jobs:read", "/v2/jobs/{job_id}"),

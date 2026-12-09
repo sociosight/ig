@@ -85,3 +85,7 @@ adapter accepts `ProviderRuntimeConfig` with the Google Gemini API key and retur
 a `Completed` result with an inspected `ArtifactPayload`. The caller owns durable
 submission fencing, cancellation, billing reconciliation and storage. Lyria 3.5
 uses a paid synchronous request.
+
+## Deterministic soundtrack processing
+
+`ig_core.media.soundtrack` exports the v1 `SoundtrackRequest` and `SoundtrackPlan` contracts and `compose_soundtrack`. Pass two authorized, resolved local files and a new MP4 destination path. The function uses the packaged PyAV codecs in an isolated subprocess. It returns measured media properties, preserves a supported H.264 or HEVC picture stream and writes a stereo AAC mix. The host owns Artifact access, staging, persistence and lineage. See [contract and supported bounds](../../docs/ig-0020-soundtrack-composition.md).

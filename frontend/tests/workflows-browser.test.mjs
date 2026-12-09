@@ -76,6 +76,7 @@ const voiceOutput = { artifact_id: 'voice-track', filename: 'voice.wav', media_t
 const completedJob = { job_id: 'speech-job', status: 'completed', capability: 'audio.generate',
     created_at: '2026-11-20T00:00:00Z', completed_at: '2026-11-20T00:00:01Z' };
 window.workflowCalls = [];
+window.compositionPolls = 0;
 window.speechRequest = null;
 window.workflowState = run;
 const realFetch = window.fetch.bind(window);
@@ -93,12 +94,34 @@ window.fetch = async (url, options = {}) => {
         window.speechRequest = request;
         return reply({ media_type: 'audio', job_id: 'speech-job', request_id: 'speech-job', status: 'queued' });
     }
+    if (url === '/v2/media/compositions/capabilities') return reply({
+        operation: 'soundtrack.compose', version: 1, fit: ['trim', 'loop', 'trim_or_loop'],
+        max_duration_ms: 60000, max_video_bytes: 64 * 1024 * 1024, max_music_bytes: 40 * 1024 * 1024,
+    });
+    if (url === '/v2/media/compositions/soundtrack') {
+        window.compositionRequest = JSON.parse(options.body);
+        window.compositionKey = options.headers['Idempotency-Key'];
+        return reply({ job_id: 'composition-job', status: 'queued' });
+    }
+    if (url === '/v2/jobs/composition-job') return reply({
+        job_id: 'composition-job', capability: 'soundtrack.compose',
+        status: ++window.compositionPolls === 1 ? 'running' : 'completed', input: { composition: window.compositionRequest },
+    });
+    if (url === '/v2/jobs/composition-job/executions') return reply([{ status: 'completed',
+        metadata: { artifact_id: 'composition-output' } }]);
+    if (url === '/v2/artifacts/composition-output') return reply({
+        artifact_id: 'composition-output', filename: 'composition.mp4', media_type: 'video', metadata: { codec: 'h264' },
+    });
     if (url === '/v2/jobs') return reply(window.speechRequest ? [completedJob] : []);
     if (url === '/v2/jobs/speech-job') return reply({ ...completedJob, input: { request: window.speechRequest } });
     if (url === '/v2/jobs/speech-job/executions') return reply([{ status: 'completed', attempt: 1,
         metadata: { artifact_id: 'voice-track' }, provider: 'studio', model: 'studio-voice' }]);
     if (url === '/v2/artifacts/voice-track') return reply(voiceOutput);
     if (url === '/v2/workflows/presets') return reply(presets);
+    if (url.startsWith('/v2/artifacts/page?media_type=video')) return reply({
+        items: [{ artifact_id: 'source-video', filename: 'Source video.mp4', mime_type: 'video/mp4' }], has_more: false,
+    });
+    if (url.startsWith('/v2/artifacts/page?media_type=audio')) return reply({ items: [voiceOutput], has_more: false });
     if (url.startsWith('/v2/artifacts/page?')) return reply({ items: [image], has_more: false });
     if (url.startsWith('/v2/artifacts/result/')) return realFetch(url, options);
     if (url === '/v2/workflows') {
@@ -354,5 +377,31 @@ test("native-audio video is discovered and submitted through both Labs", { skip:
         assert.equal(await evaluate("window.workflowCalls.at(-1).selection_policy.candidates[0].model"), "native-video");
         assert.equal(await evaluate("document.body.textContent.includes('cinema / native-video')"), true);
         assert.equal(await evaluate("document.body.textContent.includes('Selection mode LOCKED') && document.body.textContent.includes('locked model')"), true);
+    });
+});
+
+test("Composition Lab submits a deterministic plan and stops polling after publication", { skip: !browser }, async t => {
+    await withLab(t, async ({ evaluate, wait, click, change }) => {
+        await click("Composition Lab");
+        await wait("document.querySelector('datalist#video option[value=source-video]')");
+        await change('input[name="video"]', "source-video");
+        await change('input[name="music"]', "voice-track");
+        await change('select[name="fit"]', "loop");
+        await change('input[name="gain"]', "-8");
+        await change('input[name="fade_in"]', "200");
+        await change('textarea[name="ducking"]', "2000, 3500, -12");
+        await click("Compose soundtrack");
+        await wait("document.querySelector('video[aria-label=\"Composed video\"]')");
+        assert.deepEqual(await evaluate("window.compositionRequest"), {
+            video_artifact_id: "source-video", music_artifact_id: "voice-track",
+            plan: { version: 1, fit: "loop", music_gain_db: -8, fade_in_ms: 200, fade_out_ms: 0,
+                ducking: [{ start_ms: 2000, end_ms: 3500, gain_db: -12 }] },
+        });
+        assert.ok(await evaluate("window.compositionKey"));
+        assert.equal(await evaluate("document.querySelector('video[aria-label=\"Composed video\"]').getAttribute('src')"),
+            "/v2/artifacts/composition-output/content");
+        assert.equal(await evaluate("document.querySelectorAll('.workflow-lab a[download]').length"), 3);
+        await delay(2100);
+        assert.equal(await evaluate("window.compositionPolls"), 2);
     });
 });

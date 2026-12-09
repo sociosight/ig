@@ -113,17 +113,30 @@ def main():
     try:
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024,) * 2)
+        soundtrack = len(sys.argv) > 1 and sys.argv[1] == "soundtrack.compose"
         playback = len(sys.argv) > 1 and sys.argv[1] == PLAYBACK_KIND
         cpu_limit = PLAYBACK_CPU_SECONDS if playback else 15
-        resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit,) * 2)
         output_limit = MAX_PLAYBACK_BYTES if playback else MAX_PREVIEW_BYTES
+        if soundtrack:
+            from ig_core.media.soundtrack import CPU_SECONDS, MAX_OUTPUT_BYTES
+
+            cpu_limit, output_limit = CPU_SECONDS, MAX_OUTPUT_BYTES
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit,) * 2)
         resource.setrlimit(resource.RLIMIT_FSIZE, (output_limit,) * 2)
         resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         stage("arguments")
-        kind, source, destination = sys.argv[1:]
+        kind, source, destination, *arguments = sys.argv[1:]
         if kind == "metadata":
             result = video_metadata(Path(source), stage=stage)
+        elif soundtrack:
+            from ig_core.artifacts.soundtrack_render import render_soundtrack
+            from ig_core.media.soundtrack import SoundtrackPlan
+
+            music, plan = arguments
+            result = render_soundtrack(Path(source), Path(music), Path(destination),
+                                       SoundtrackPlan.model_validate_json(plan), stage=stage)
+            result["decoder_peak_rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         elif kind == "contact_sheet":
             result = video_preview(Path(source), Path(destination), stage=stage)
         elif kind == PLAYBACK_KIND:

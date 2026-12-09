@@ -1,3 +1,6 @@
+from app.media.soundtrack import execute_soundtrack
+from ig_core.media.soundtrack import OPERATION
+
 from app.media.music import execute_music_generation
 from app.media.speech import execute_speech_generation
 from app.images.tasks import execute_image_generation
@@ -29,6 +32,7 @@ def execute_audio_generation(input_data, *, tenant_id, user_id):
 
 
 HANDLERS = {
+    OPERATION: execute_soundtrack,
     "system.noop": noop,
     "image.generate": execute_image_generation,
     "video.generate": execute_video_generation,
