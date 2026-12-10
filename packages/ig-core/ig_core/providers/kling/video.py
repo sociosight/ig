@@ -6,11 +6,11 @@ from urllib.parse import urlsplit
 
 import av
 import requests
-from PIL import Image
 
 from ig_core.media.catalog import GenerationControls, IntegerRange, ModelMetadata, ProviderMetadata
+from ig_core.media.reference_images import MAX_REFERENCE_IMAGE_EDGE, MAX_REFERENCE_IMAGE_PIXELS, validate_reference_image
 from ig_core.media.technical import ExecutionBehavior, ReferenceInputSlot, TechnicalCapabilities
-from ig_core.media.validation import MediaRequestValidationError, validate_resolved_video
+from ig_core.media.validation import MediaRequestValidationError, replace_video_reference_mentions, validate_resolved_video
 from ig_core.providers.video import (
     ResolvedVideoRequest, VideoProviderAdapter, VideoProviderCompleted, VideoProviderConfigurationError,
     VideoProviderError, VideoProviderTerminalError, VideoProviderPending, VideoProviderRejected,
@@ -23,7 +23,10 @@ MIME_TYPES = ("image/jpeg", "image/png")
 IMAGE_LIMIT = 10 * 1024 * 1024
 TOTAL_IMAGE_LIMIT = 30 * 1024 * 1024
 PENDING_STATES = ("submitted", "processing")
-REFERENCE_ROLES = ("character", "style", "composition")
+REFERENCE_ROLES = ("character", "style", "composition", "outfit", "environment", "object", "vehicle", "pose")
+IMAGE_SLOT = dict(media_types=("image",), mime_types=MIME_TYPES, max_bytes=IMAGE_LIMIT, min_image_edge=300,
+                  max_image_edge=MAX_REFERENCE_IMAGE_EDGE, max_image_pixels=MAX_REFERENCE_IMAGE_PIXELS,
+                  min_image_aspect=0.4, max_image_aspect=2.5)
 
 
 class KlingVideoProvider(VideoProviderAdapter):
@@ -40,12 +43,10 @@ class KlingVideoProvider(VideoProviderAdapter):
             operations=("text_to_video", "image_to_video", "reference_to_video", "multi_reference_conditioning"),
             execution=ExecutionBehavior(mode="asynchronous", polling_required=True),
             reference_inputs=(
-                ReferenceInputSlot(name="first_frame", media_types=("image",), mime_types=MIME_TYPES,
-                                   roles=("first_frame",), max_count=1, max_bytes=IMAGE_LIMIT),
-                ReferenceInputSlot(name="reference_images", media_types=("image",), mime_types=MIME_TYPES,
-                                   roles=REFERENCE_ROLES, max_count=10, max_bytes=IMAGE_LIMIT),
+                ReferenceInputSlot(name="first_frame", roles=("first_frame",), max_count=1, **IMAGE_SLOT),
+                ReferenceInputSlot(name="reference_images", roles=REFERENCE_ROLES, max_count=10, **IMAGE_SLOT),
             ), reference_mime_types=MIME_TYPES, output_mime_types=("video/mp4",),
-            max_prompt_characters=11000,
+            max_total_reference_bytes=TOTAL_IMAGE_LIMIT, max_prompt_characters=11000,
         ),
     ),))
 
@@ -97,14 +98,15 @@ class KlingVideoProvider(VideoProviderAdapter):
     def submit(self, request: ResolvedVideoRequest) -> VideoProviderPending:
         if request.provider != "kling" or request.model != self.model:
             raise VideoProviderConfigurationError("Video request does not match selected provider/model")
-        validate_resolved_video(request, self.CAPABILITIES.models[0])
-        if sum(len(item.data) for item in request.references) > TOTAL_IMAGE_LIMIT:
-            raise MediaRequestValidationError("Combined reference images exceed the submission limit")
+        model = self.CAPABILITIES.models[0]
+        validate_resolved_video(request, model)
         indexed = list(enumerate(request.references, start=1))
+        # ID assignment follows attachment order, even when the wire puts the first frame first.
         references = sorted(indexed, key=lambda item: item[1].role != "first_frame")
+        prompt = replace_video_reference_mentions(request.description, [f"@Image{i}" for i, _ in indexed])
         prompt = re.sub(r"\breference image (\d{1,2})\b",
                         lambda match: f"@Image{match[1]}" if 1 <= int(match[1]) <= len(indexed) else match[0],
-                        request.description)
+                        prompt)
         for index, reference in indexed:
             if reference.role in REFERENCE_ROLES:
                 prompt += f"\nUse @Image{index} as a {reference.role} reference."
@@ -112,7 +114,8 @@ class KlingVideoProvider(VideoProviderAdapter):
             raise MediaRequestValidationError("Prompt and reference instructions exceed model limit")
         contents = [{"type": "prompt", "text": prompt}]
         for index, reference in references:
-            self._validate_image(reference)
+            slot = next(slot for slot in model.technical.reference_inputs if reference.role in slot.roles)
+            validate_reference_image(reference.data, reference.mime_type, slot)
             contents.append({
                 "type": "first_frame" if reference.role == "first_frame" else "refer_image",
                 "url": base64.b64encode(reference.data).decode("ascii"),
@@ -161,17 +164,6 @@ class KlingVideoProvider(VideoProviderAdapter):
         except (av.FFmpegError, ValueError):
             raise VideoProviderTerminalError("Video output is not a readable MP4 video") from None
         return VideoProviderCompleted("kling", self.model, data, len(data))
-
-    @staticmethod
-    def _validate_image(reference):
-        try:
-            with Image.open(BytesIO(reference.data), formats=["JPEG", "PNG"]) as image:
-                width, height = image.size
-                if Image.MIME.get(image.format) != reference.mime_type or min(width, height) < 300 or not 0.4 <= width / height <= 2.5:
-                    raise ValueError
-                image.verify()
-        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
-            raise MediaRequestValidationError("Unsupported Kling reference image dimensions or format") from None
 
     @staticmethod
     def _download(url):

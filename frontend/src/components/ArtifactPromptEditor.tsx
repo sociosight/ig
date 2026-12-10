@@ -1,10 +1,11 @@
 import { useId, useRef, useState } from "react";
 import { activeMention, editPrompt, insertMention, mentionDetails, mentionErrors, type MentionDraft, type MentionTrigger } from "../lib/mentions";
+import type { ReferenceLimits } from "../lib/references";
 import type { Artifact, ReferenceInputSlot } from "../types/media";
 import { ArtifactAutocomplete, type AutocompleteHandle } from "./ArtifactAutocomplete";
 
-interface Props { draft: MentionDraft; slots: ReferenceInputSlot[]; onChange: (draft: MentionDraft) => void }
-export function ArtifactPromptEditor({ draft, slots, onChange }: Props) {
+interface Props { draft: MentionDraft; slots: ReferenceInputSlot[]; limits?: ReferenceLimits; onChange: (draft: MentionDraft) => void }
+export function ArtifactPromptEditor({ draft, slots, limits, onChange }: Props) {
     const editor = useRef<HTMLTextAreaElement>(null);
     const autocomplete = useRef<AutocompleteHandle>(null);
     const [trigger, setTrigger] = useState<MentionTrigger | null>(null);
@@ -15,7 +16,7 @@ export function ArtifactPromptEditor({ draft, slots, onChange }: Props) {
     function close() { setTrigger(null); editor.current?.focus(); }
     function select(artifact: Artifact, role: string) {
         if (!trigger) return;
-        const next = insertMention(draft, trigger, artifact, slots, role, crypto.randomUUID());
+        const next = insertMention(draft, trigger, artifact, slots, role, crypto.randomUUID(), limits);
         onChange(next); setTrigger(null);
         const caret = next.mentions.find(mention => mention.start === trigger.start)!.end + 1;
         requestAnimationFrame(() => { editor.current?.focus(); editor.current?.setSelectionRange(caret, caret); });
@@ -34,8 +35,8 @@ export function ArtifactPromptEditor({ draft, slots, onChange }: Props) {
             }} onClick={event => setTrigger(activeMention(draft.prompt, event.currentTarget.selectionStart, draft.mentions))}
             onKeyDown={event => { if (open) autocomplete.current?.keyDown(event); }} /></label>
         <p id={helpId} className="lab-help">Type @ to search references. Select a suggestion to link it; typed names alone stay plain text. Edit roles and strengths on the reference cards.</p>
-        {open && <ArtifactAutocomplete key={JSON.stringify([trigger, slots])} ref={autocomplete} query={trigger.query}
-            slots={slots} references={draft.references} listId={listId} onChoose={select} onClose={close} onActive={setActiveId} />}
+        {open && <ArtifactAutocomplete key={JSON.stringify([trigger, slots, limits])} ref={autocomplete} query={trigger.query}
+            slots={slots} limits={limits} references={draft.references} listId={listId} onChoose={select} onClose={close} onActive={setActiveId} />}
         {draft.mentions.length > 0 && <div className="prompt-mentions" aria-label="Selected prompt mentions">
             {draft.mentions.map(mention => { const details = mentionDetails(mention, draft.references);
                 const invalid = mentionErrors({ ...draft, mentions: [mention] }, slots).length > 0;

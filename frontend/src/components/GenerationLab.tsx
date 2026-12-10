@@ -47,7 +47,7 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
         checkingSelection.current?.abort();
     }, []);
     const resolved = capabilities ? resolveLabForm(capabilities, form) : null;
-    const attachmentErrors = resolved ? [...referenceErrors(form.references, resolved.referenceSlots), ...mentionErrors(form, resolved.referenceSlots)] : [];
+    const attachmentErrors = resolved ? [...referenceErrors(form.references, resolved.referenceSlots, resolved.referenceLimits), ...mentionErrors(form, resolved.referenceSlots)] : [];
     const preservedErrors = editor && capabilities ? editorFormErrors(capabilities, form) : [];
     const operation = form.media === "audio" ? (resolved?.audioOperation ?? "text_to_speech") : form.media === "video" ? videoOperation(form.references) : (form.references.length ? "reference_image_conditioning" : "text_to_image");
     if (editor?.policy.allowed_operations.length && !editor.policy.allowed_operations.includes(operation)) preservedErrors.push("This operation is excluded by the editor policy.");
@@ -118,8 +118,7 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                 <fieldset disabled={submitting} className="lab-fieldset"><legend>Media</legend><div className="lab-segments">
                     {capabilities.media_types.filter(media => media.id === "image" || media.id === "video" || (media.id === "audio" && resolved.mediaOptions.includes(media))).map(media => <button type="button" key={media.id}
                         disabled={!resolved.mediaOptions.includes(media)} aria-pressed={resolved.values.media === media.id}
-                        onClick={() => update({ media: media.id as MediaType, provider: "", model: "", aspect: "", resolution: "", duration: undefined, audio: false, count: null,
-                            ...(media.id === "audio" ? { references: [], mentions: [] } : {}) })}>
+                        onClick={() => update({ media: media.id as MediaType, provider: "", model: "" })}>
                         {humanize(media.id)}{!resolved.mediaOptions.includes(media) ? " · unavailable" : ""}</button>)}
                 </div></fieldset>
                 <fieldset disabled={submitting} className="lab-fieldset">
@@ -137,7 +136,7 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                         <textarea value={form.prompt}
                         maxLength={resolved.music?.max_prompt_characters ?? resolved.speech?.max_text_characters}
                         onChange={event => update({ prompt: event.target.value })} /></label>
-                        : <ArtifactPromptEditor draft={form} slots={editor?.policy.reference_editing === false ? [] : resolved.referenceSlots} onChange={update} />}
+                        : <ArtifactPromptEditor draft={form} slots={editor?.policy.reference_editing === false ? [] : resolved.referenceSlots} limits={resolved.referenceLimits} onChange={update} />}
                     {capabilities.interface_levels[form.mode].explicit_provider_selection ? <fieldset disabled={editor?.policy.model_switching === false} className="lab-controls provider-controls">
                         <label>Provider<select value={editor ? form.provider : resolved.values.provider} onChange={event => update({ provider: event.target.value, model: "" })}>
                             <option value="">Auto</option>{resolved.providers.map(provider => <option key={provider.id} value={provider.id}>{provider.display_name}</option>)}
@@ -185,13 +184,14 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                     </div>}
                     {!!resolved.musicError && <p className="error" role="alert">{resolved.musicError}</p>}
                     {resolved.values.media !== "audio" && resolved.controls && resolved.media && <GenerationControls media={resolved.values.media} controls={resolved.controls}
-                        purposes={resolved.media.purposes} values={editor ? form : resolved.values} sourceAspect={resolved.sourceAspect} onChange={update} />}
+                        purposes={resolved.media.purposes} values={editor ? form : { ...resolved.values, audio: form.audio }}
+                        sourceAspect={resolved.sourceAspect} explicitAspect={!!form.aspect} onChange={update} />}
                     {(resolved.videoControlError || resolved.durationError) && <p className="error" role="alert">{resolved.videoControlError || resolved.durationError}</p>}
                     {!resolved.usable && <p className="error">No usable shared controls or provider default. Choose an available model in Hard mode.</p>}
                     <p className="lab-help">{resolved.values.provider ? "Using the selected provider’s generic controls." : resolved.preferredName ? `Auto prefers ${resolved.preferredName} for compatible requests.` : "IG chooses a compatible provider and model."}
                         {form.mode === "easy" && resolved.values.media === "image" ? " Medium and Hard add quality and style controls." : ""}</p>
-                    {resolved.values.media !== "audio" && <fieldset disabled={editor?.policy.reference_editing === false} className="lab-fieldset">
-                        <ReferenceAttachments key={JSON.stringify(resolved.referenceSlots)} references={form.references} slots={resolved.referenceSlots}
+                    {(resolved.values.media !== "audio" || form.references.length > 0) && <fieldset disabled={editor?.policy.reference_editing === false} className="lab-fieldset">
+                        <ReferenceAttachments key={JSON.stringify(resolved.referenceSlots)} references={form.references} slots={resolved.referenceSlots} limits={resolved.referenceLimits}
                             allowUpload={editor?.policy.upload ?? true} onChange={references => update(updateAttachments(form, references))} />
                     </fieldset>}
                     {attachmentErrors.length > 0 && <p className="error" role="alert">{attachmentErrors[0]}</p>}

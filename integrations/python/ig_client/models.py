@@ -48,6 +48,7 @@ class TechnicalCapabilities(TypedDict, total=False):
     operations: list[str]
     execution: dict[str, Any]
     reference_inputs: list[ReferenceSlot]
+    max_total_reference_bytes: int
     reference_mime_types: list[str]
     output_mime_types: list[str]
     max_prompt_characters: int | None

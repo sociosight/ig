@@ -3,7 +3,7 @@ import { useArtifactAsset } from "../hooks/useArtifactAsset";
 import { isEditorRequest } from "../api/editorContext";
 import { listArtifactPage, uploadArtifact, artifactPreviewUrl } from "../api/artifacts";
 import { safeMessage } from "../api/client";
-import { attachArtifact, attachmentError, canAttach, moveAttachment, removeAttachment, validateUpload, UPLOAD_MIMES, type Attachment } from "../lib/references";
+import { attachArtifact, attachmentError, canAttach, moveAttachment, referenceSlotConflict, removeAttachment, validateUpload, UPLOAD_MIMES, type Attachment, type ReferenceLimits } from "../lib/references";
 import type { Artifact, ArtifactPage, ArtifactProvenance, ReferenceInputSlot } from "../types/media";
 
 export function ReferenceThumbnail({ artifact }: { artifact: Artifact }) {
@@ -14,19 +14,21 @@ export function ReferenceThumbnail({ artifact }: { artifact: Artifact }) {
         : <img className="reference-thumbnail" src={source}
             alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />;
 }
-interface Props { references: Attachment[]; slots: ReferenceInputSlot[]; onChange: (references: Attachment[]) => void; allowUpload?: boolean }
-export function ReferenceAttachments({ references, slots, onChange, allowUpload = true }: Props) {
+interface Props { references: Attachment[]; slots: ReferenceInputSlot[]; limits?: ReferenceLimits; onChange: (references: Attachment[]) => void; allowUpload?: boolean }
+export function ReferenceAttachments({ references, slots, limits, onChange, allowUpload = true }: Props) {
     const [open, setOpen] = useState(false);
     const roles = slots.flatMap(slot => slot.roles);
+    const singleSlot = slots.length === 1 ? slots[0] : undefined;
+    const maxCount = limits?.maxCount ?? singleSlot?.max_count;
+    const maxBytes = limits?.maxBytes ?? singleSlot?.max_total_bytes;
     return <section className="reference-section" aria-label="Generation references">
         <div className="section-heading"><strong>References</strong><button type="button" className="secondary-button"
-            disabled={!slots.length || !slots.some(slot => references.filter(ref => slot.roles.includes(ref.role)).length < slot.max_count)}
+            disabled={references.length >= (limits?.maxCount ?? Infinity) || !slots.length || !slots.some(slot => references.filter(ref => slot.roles.includes(ref.role)).length < slot.max_count)}
             onClick={event => { event.currentTarget.focus(); setOpen(true); }}>Add reference</button></div>
-        <p className="lab-help" role="status">{slots.length === 1
-            ? `${references.length} of ${slots[0].max_count} references attached`
-            : `${references.length} references attached`}
-            {slots.length === 1 && slots[0].max_total_bytes !== undefined
-                && ` · up to ${slots[0].max_total_bytes / 1024 / 1024} MiB combined`}
+        <p className="lab-help" role="status">{maxCount === undefined
+            ? `${references.length} references attached`
+            : `${references.length} of ${maxCount} references attached`}
+            {maxBytes !== undefined && ` · up to ${maxBytes / 1024 / 1024} MiB combined`}
         </p>
         {slots.length > 1 && <p className="lab-help">{slots.map(slot =>
             `${slot.name.replaceAll("_", " ")} ${references.filter(ref => slot.roles.includes(ref.role)).length}/${slot.max_count}`).join(" · ")}</p>}
@@ -64,14 +66,15 @@ export function ReferenceAttachments({ references, slots, onChange, allowUpload 
                 {error && <p className="error reference-error" role="alert">{error}</p>}
             </div>;
         })}
-        {open && <ArtifactPicker slots={slots} references={references} onAttach={onChange} onClose={() => setOpen(false)} allowUpload={allowUpload} />}
+        {open && <ArtifactPicker slots={slots} limits={limits} references={references} onAttach={onChange} onClose={() => setOpen(false)} allowUpload={allowUpload} />}
     </section>;
 }
 interface PickerProps extends Omit<Props, "onChange"> { onAttach: Props["onChange"]; onClose: () => void }
-export function ArtifactPicker({ slots, references, onAttach, onClose, allowUpload = true }: PickerProps) {
+export function ArtifactPicker({ slots, references, limits, onAttach, onClose, allowUpload = true }: PickerProps) {
     const dialog = useRef<HTMLDialogElement>(null);
-    const [slotName, setSlotName] = useState(slots[0]?.name ?? "");
-    const slot = slots.find(slot => slot.name === slotName) ?? slots[0];
+    const [slotName, setSlotName] = useState("");
+    const slot = slots.find(slot => slot.name === slotName)
+        ?? slots.find(slot => !referenceSlotConflict(slot, references, slots)) ?? slots[0];
     const [role, setRole] = useState(slot?.roles[0] ?? "");
     const selectedRole = slot?.roles.includes(role) ? role : slot?.roles[0] ?? "";
     const [search, setSearch] = useState("");
@@ -117,13 +120,13 @@ export function ArtifactPicker({ slots, references, onAttach, onClose, allowUplo
     }
     function attach(artifact: Artifact) {
         if (!slot) return;
-        try { onAttach(attachArtifact(artifact, references, slot, selectedRole)); onClose(); }
+        try { onAttach(attachArtifact(artifact, references, slot, selectedRole, limits)); onClose(); }
         catch (error) { setError(safeMessage(error instanceof Error ? error.message : null)); }
     }
     async function upload(file?: File) {
         if (!file || !slot || uploadingRef.current) return;
         setError(null);
-        try { validateUpload(file, slot, references); }
+        try { validateUpload(file, slot, references, limits); }
         catch (error) { setError(safeMessage(error instanceof Error ? error.message : null)); return; }
         const controller = new AbortController(); active.current = controller; uploadingRef.current = true; setUploading(true);
         try {
@@ -132,17 +135,19 @@ export function ArtifactPicker({ slots, references, onAttach, onClose, allowUplo
         } catch (error) { if (!controller.signal.aborted) setError(safeMessage(error instanceof Error ? error.message : null)); }
         finally { uploadingRef.current = false; if (!controller.signal.aborted) setUploading(false); }
     }
-    const full = !slot || references.filter(ref => slot.roles.includes(ref.role)).length >= slot.max_count;
+    const conflict = !!slot && referenceSlotConflict(slot, references, slots);
+    const full = !slot || conflict || references.length >= (limits?.maxCount ?? Infinity) || references.filter(ref => slot.roles.includes(ref.role)).length >= slot.max_count;
     return <dialog className="artifact-picker" ref={dialog} aria-labelledby="artifact-picker-title" onCancel={event => { event.preventDefault(); onClose(); }}>
         <div className="section-heading"><h2 id="artifact-picker-title">Add reference</h2><button type="button" onClick={onClose} aria-label="Close artifact picker">Close</button></div>
         <p className="lab-help">Previews may be processing or unavailable. You can still select a compatible artifact.</p>
         <fieldset disabled={uploading} className="lab-fieldset">
             <legend className="sr-only">Reference selection</legend>
             {slots.length > 1 && <label>Input<select value={slot?.name} onChange={event => { reset(); setSlotName(event.target.value); }}>
-                {slots.map(slot => <option key={slot.name}>{slot.name}</option>)}</select></label>}
+                {slots.map(slot => <option key={slot.name} disabled={referenceSlotConflict(slot, references, slots)}>{slot.name}</option>)}</select></label>}
             <label>Role<select value={selectedRole} onChange={event => setRole(event.target.value)}>
                 {slot?.roles.map(role => <option key={role} value={role}>{role.replaceAll("_", " ")}</option>)}</select></label>
             <p className="lab-help">{slot ? `${slot.min_count}–${slot.max_count} references · up to ${slot.max_bytes / 1024 / 1024} MiB each · ${slot.mime_types.join(", ")}` : "No supported inputs."}</p>
+            {conflict && <p role="status">Remove the incompatible inputs to add references to this slot.</p>}
             <label>Upload reference image<input type="file" disabled={!allowUpload || full || !slot?.media_types.includes("image") || !slot.mime_types.some(mime => UPLOAD_MIMES.includes(mime))}
                 accept={slot?.mime_types.filter(mime => UPLOAD_MIMES.includes(mime)).join(",")}
                 onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void upload(file); }} /></label>
@@ -155,7 +160,7 @@ export function ArtifactPicker({ slots, references, onAttach, onClose, allowUplo
                 </select></label></div>
             {loading ? <p role="status">Loading artifacts…</p> : <>
                 <div className="artifact-picker-list">{page?.items.map(artifact => {
-                    const eligible = !!slot && canAttach(artifact, references, slot);
+                    const eligible = !!slot && !conflict && canAttach(artifact, references, slot, limits);
                     return <button type="button" className="artifact-picker-item" key={artifact.artifact_id} disabled={!eligible}
                         onClick={() => attach(artifact)}>
                         <ReferenceThumbnail artifact={artifact} /><span>{artifact.filename || artifact.artifact_id}</span>
@@ -164,7 +169,7 @@ export function ArtifactPicker({ slots, references, onAttach, onClose, allowUplo
                     </button>;
                 })}</div>
                 {page && !page.items.length && <p className="empty">{query.q ? "No artifacts match this search." : "No previous artifacts. Upload an image to get started."}</p>}
-                {page?.items.length && !page.items.some(artifact => slot && canAttach(artifact, references, slot)) ? <p>No eligible artifacts on this page. Try another page or upload.</p> : null}
+                {page?.items.length && !page.items.some(artifact => slot && !conflict && canAttach(artifact, references, slot, limits)) ? <p>No eligible artifacts on this page. Try another page or upload.</p> : null}
                 {page?.has_more && <button type="button" disabled={moreLoading} onClick={() => void loadMore()}>{moreLoading ? "Loading more…" : "Load more"}</button>}
             </>}
         </fieldset>

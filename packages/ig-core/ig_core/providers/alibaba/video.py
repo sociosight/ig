@@ -239,16 +239,17 @@ class AlibabaWanVideoProvider(VideoProviderAdapter):
     def submit(self, request: ResolvedVideoRequest) -> VideoProviderPending:
         if request.provider != "alibaba" or self.resolve_model(request.model) != self.model:
             raise VideoProviderConfigurationError("Video request does not match selected provider/model")
-        from ig_core.media.validation import validate_resolved_video
+        from ig_core.media.validation import replace_video_reference_mentions, validate_resolved_video
         metadata = next(item for item in self.CAPABILITIES.models if item.id == self.model)
         validate_resolved_video(request, metadata)
         inputs = {"prompt": request.description}
         parameters = {"resolution": request.resolution.upper(), "ratio": request.aspect_ratio,
                       "duration": request.duration_seconds, "audio": request.audio}
         if self.is_happywan:
-            happywan.request_parts(request, inputs, parameters)
+            happywan.request_parts(request, inputs, parameters, metadata)
         elif request.references:
             reference = request.references[0]
+            inputs["prompt"] = replace_video_reference_mentions(request.description, ("first frame",))
             inputs["media"] = [{
                 "type": "first_frame",
                 "url": f"data:{reference.mime_type};base64,{base64.b64encode(reference.data).decode('ascii')}",

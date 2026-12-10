@@ -3,9 +3,9 @@ import { humanize, type LabForm } from "../lib/generation";
 
 interface Props {
     media: MediaType; controls: GenerationCapabilities; purposes: string[];
-    values: LabForm; sourceAspect?: boolean; onChange: (patch: Partial<LabForm>) => void;
+    values: LabForm; sourceAspect?: boolean; explicitAspect?: boolean; onChange: (patch: Partial<LabForm>) => void;
 }
-export function GenerationControls({ media, controls, purposes, values, sourceAspect, onChange }: Props) {
+export function GenerationControls({ media, controls, purposes, values, sourceAspect, explicitAspect, onChange }: Props) {
     return <div className="lab-controls">
         {media === "image" && purposes.length > 0 && <label>Purpose
             <select value={values.purpose} onChange={event => onChange({ purpose: event.target.value })}>
@@ -14,6 +14,7 @@ export function GenerationControls({ media, controls, purposes, values, sourceAs
         </label>}
         {sourceAspect && <p>{controls.reference_roles.includes("last_frame")
             ? "Aspect ratio is adaptive for the selected frame inputs." : "The video uses the first-frame image’s aspect ratio."}</p>}
+        {sourceAspect && explicitAspect && <button type="button" onClick={() => onChange({ aspect: "" })}>Use source aspect ratio</button>}
         {!sourceAspect && controls.aspect_ratios.length > 0 && <label>Aspect ratio
             <select value={values.aspect} onChange={event => onChange({ aspect: event.target.value })}>
                 {values.aspect && !controls.aspect_ratios.includes(values.aspect) &&
@@ -51,8 +52,10 @@ export function GenerationControls({ media, controls, purposes, values, sourceAs
                     value={values.duration ?? ""} onChange={event => onChange({ duration: event.target.value === "" ? null : Number(event.target.value) })} />
             </label>}
             {controls.native_audio_required && <p>Native audio included</p>}
+            {controls.native_audio_required && values.audioExplicit && !values.audio &&
+                <button type="button" onClick={() => onChange({ audio: true, audioExplicit: true })}>Enable native audio</button>}
             {(controls.audio || values.audio) && !controls.native_audio_required && <label className="lab-check"><input type="checkbox" checked={values.audio}
-                onChange={event => onChange({ audio: event.target.checked })} /> Generate audio</label>}
+                onChange={event => onChange({ audio: event.target.checked, audioExplicit: true })} /> Generate audio</label>}
         </>}
     </div>;
 }

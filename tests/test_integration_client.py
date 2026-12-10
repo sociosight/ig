@@ -61,6 +61,14 @@ class ClientTests(unittest.TestCase):
                                       request={**IMAGE, "references": refs})
         self.assertEqual(json.loads(self.transport.request.call_args.kwargs["body"])["references"], refs)
 
+    def test_ordered_video_references_forward_canonical_prompt(self):
+        refs = [{"artifact_id": role, "role": role}
+                for role in ("character", "outfit", "environment", "object", "vehicle", "style")]
+        request = {**VIDEO, "intent": {"description": "Use [[reference:6]] for [[reference:1]]."}, "references": refs}
+        self.transport.request.return_value = submitted("video")
+        self.client.submit_generation(CONTEXT, correlation_id="video-refs", request=request)
+        self.assertEqual(json.loads(self.transport.request.call_args.kwargs["body"]), request)
+
     def test_wire_constants_match_existing_server_contract(self):
         from app.auth import service_contract
         for name in ("AUDIENCE", "TOKEN_TYPE", "MAX_TOKEN_SECONDS", "SCOPES"):

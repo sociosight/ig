@@ -61,6 +61,24 @@ mediaCapabilities.media_types.push({ id: 'video', available: true, default_provi
     }],
 });
 const happywanVideo = mediaCapabilities.media_types.find(item => item.id === 'video');
+const referenceRoles = ['character', 'outfit', 'environment', 'object', 'vehicle', 'style'];
+const privateImages = referenceRoles.map(role => ({
+    artifact_id: role + '-asset', filename: role + '.png', media_type: 'image',
+    mime_type: 'image/png', size_bytes: 128,
+}));
+const firstFrame = { name: 'first_frame', roles: ['first_frame'], max_count: 1,
+    min_count: 0, max_bytes: 1048576, media_types: ['image'], mime_types: ['image/png'], strengths: [] };
+const happywanReferences = [
+    { ...firstFrame, exclusive_group: 'frames' },
+    { ...firstFrame, name: 'last_frame', roles: ['last_frame'], exclusive_group: 'frames' },
+    { ...firstFrame, name: 'reference_images', roles: referenceRoles, max_count: 8, exclusive_group: 'references' },
+];
+const videoTechnical = {
+    version: 1, input_media: ['text', 'image'], output_media: ['video'],
+    operations: ['text_to_video', 'image_to_video', 'reference_to_video'],
+    reference_mime_types: ['image/png'], output_mime_types: ['video/mp4'],
+    execution: { mode: 'asynchronous', polling_required: true, provider_cancellation_supported: false },
+};
 const happywanControls = {
     ...happywanVideo.providers[0].models[0].capabilities,
     aspect_ratios: ['16:9', '21:9'], resolutions: ['480p', '720p', '1080p'], native_audio_required: false,
@@ -69,8 +87,11 @@ happywanVideo.providers.push({
     id: 'alibaba', display_name: 'Alibaba', available: true, default_model: 'wan3.0-video',
     default_model_available: true, models: ['wan3.0-video', 'happywan', 'happywan-prime'].map(id => ({
         id, display_name: id, available: true, usable: true, automatic_selection: false,
-        selectable_in: ['hard'], supported_interface_levels: ['hard'], technical: null,
-        capabilities: { ...happywanControls, duration_seconds: { min: 2, max: id === 'wan3.0-video' ? 30 : 45 } },
+        selectable_in: ['hard'], supported_interface_levels: ['hard'],
+        technical: { ...videoTechnical, ...(id === 'wan3.0-video' ? { reference_inputs: [firstFrame] }
+            : { reference_inputs: happywanReferences, max_total_reference_bytes: 8388608 }) },
+        capabilities: { ...happywanControls, max_references: id === 'wan3.0-video' ? 1 : 8,
+            duration_seconds: { min: 2, max: id === 'wan3.0-video' ? 30 : 45 } },
     })),
 });
 const step = (operation, output, models, requires_image = false) => ({ operation, output, models, requires_image });
@@ -135,7 +156,8 @@ window.fetch = async (url, options = {}) => {
         items: [{ artifact_id: 'source-video', filename: 'Source video.mp4', mime_type: 'video/mp4' }], has_more: false,
     });
     if (url.startsWith('/v2/artifacts/page?media_type=audio')) return reply({ items: [voiceOutput], has_more: false });
-    if (url.startsWith('/v2/artifacts/page?')) return reply({ items: [image], has_more: false });
+    if (url.startsWith('/v2/artifacts/page?')) return reply({ items: [image, ...privateImages], has_more: false });
+    if (url.endsWith('-asset/preview')) return realFetch('/v2/artifacts/result/preview', options);
     if (url.startsWith('/v2/artifacts/result/')) return realFetch(url, options);
     if (url === '/v2/workflows') {
         const input = JSON.parse(options.body);
@@ -225,7 +247,7 @@ async function withLab(t, run) {
                     if (pathname === "/fixture" || pathname === "/workflows") {
                         response.setHeader("Content-Type", "text/html");
                         response.end(`<div id="root"></div><script type="module" src="${fixtureModule}"></script>`);
-                    } else if (pathname === "/v2/artifacts/result/preview") {
+                    } else if (pathname === "/v2/artifacts/result/preview" || pathname.endsWith("-asset/preview")) {
                         response.setHeader("Content-Type", "image/png");
                         response.end(pixel);
                     } else if (pathname === "/v2/artifacts/voice-track/content") {
@@ -440,5 +462,66 @@ test("Generation Lab submits native 45 seconds for both Alibaba models", { skip:
         await change(".provider-controls label:nth-of-type(2) select", "wan3.0-video");
         await wait("document.body.textContent.includes('Enter a whole number between 2 and 30 seconds.')");
         assert.equal(await evaluate("document.querySelector('input[type=number][max=\"30\"]').value"), "45");
+    });
+});
+
+test("Generation Lab preserves six video references and rebinds a moved mention", { skip: !browser }, async t => {
+    await withLab(t, async ({ evaluate, wait, click, change }) => {
+        try {
+            await wait("Array.from(document.querySelectorAll('button')).some(button => button.textContent.trim() === 'Video')");
+        } catch (error) {
+            throw new Error(await evaluate("document.body.innerText"), { cause: error });
+        }
+        await click("Video");
+        await click("Hard");
+        await wait("document.querySelector('.provider-controls select option[value=alibaba]')");
+        await change(".provider-controls select", "alibaba");
+        const models = ".provider-controls label:nth-of-type(2) select";
+        await change(models, "happywan");
+
+        for (const role of ["character", "outfit", "environment", "object", "vehicle", "style"]) {
+            await click("Add reference");
+            await wait("document.querySelector('dialog[open] .artifact-picker-item')");
+            await change("dialog[open] select", "reference_images");
+            await change("dialog[open] label:nth-of-type(2) select", role);
+            const item = `Array.from(document.querySelectorAll('dialog[open] .artifact-picker-item'))
+                .find(button => button.textContent.includes('${role}.png'))`;
+            await wait(`(() => {
+                const button = ${item};
+                if (!button || button.disabled) return false;
+                button.click();
+                return true;
+            })()`);
+            await wait("!document.querySelector('dialog[open]')");
+        }
+        assert.equal(await evaluate("document.querySelectorAll('.reference-card').length"), 6);
+        await wait("document.querySelectorAll('.reference-card img').length === 6");
+        await wait("document.querySelector('.reference-section [role=status]').textContent.includes('6 of 8')");
+        await change(".lab-form textarea", "Follow @vehicle");
+        const mention = "document.querySelector('.mention-option[id$=vehicle-asset]')";
+        await wait(mention);
+        await evaluate(`${mention}.click()`);
+        await wait("document.querySelector('.prompt-mention')?.textContent.includes('Reference 5')");
+        await evaluate("document.querySelector('button[aria-label=\"Move reference 5 up\"]').click()");
+        await wait("document.querySelector('.prompt-mention')?.textContent.includes('Reference 4')");
+        await evaluate("document.querySelector('button[aria-label=\"Remove style.png\"]').click()");
+        await wait("document.querySelectorAll('.reference-card').length === 5");
+
+        await change("input[type=number][max='45']", "45");
+        await change(models, "wan3.0-video");
+        await wait("document.body.textContent.includes('This role is unavailable')");
+        assert.equal(await evaluate("document.querySelectorAll('.reference-card').length"), 5);
+        assert.equal(await evaluate("document.querySelector('.generate-button').disabled"), true);
+        assert.equal(await evaluate("document.querySelector('input[type=number][max=\"30\"]').value"), "45");
+        assert.equal(await evaluate("window.videoRequest"), undefined);
+        await change(models, "happywan-prime");
+        await wait("!document.querySelector('.generate-button').disabled");
+        await click("Generate video");
+        await wait("window.videoRequest?.intent.description");
+        const request = await evaluate("window.videoRequest");
+        assert.equal(request.intent.description, "Follow [[reference:4]]");
+        assert.equal(request.selection_policy.candidates[0].model, "happywan-prime");
+        assert.deepEqual(request.references.map(ref => ref.role), ["character", "outfit", "environment", "vehicle", "object"]);
+        assert.equal(request.output.duration_seconds, 45);
     });
 });

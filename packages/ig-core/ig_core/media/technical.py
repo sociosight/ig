@@ -67,6 +67,7 @@ class TechnicalCapabilities(BaseModel):
     operations: tuple[GenerationOperation, ...]
     execution: ExecutionBehavior
     reference_inputs: tuple[ReferenceInputSlot, ...] = ()
+    max_total_reference_bytes: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     reference_mime_types: tuple[str, ...] = ()
     output_mime_types: tuple[str, ...] = ()
     max_prompt_characters: int | None = Field(default=None, gt=0)

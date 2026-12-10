@@ -34,13 +34,18 @@ def validate_image_references(references: list[ResolvedImageReference], slot: Re
                 raise MediaRequestValidationError("Unsupported reference strength")
             if ref.mime_type not in slot.mime_types or not 0 < len(ref.data) <= slot.max_bytes:
                 raise MediaRequestValidationError("Unsupported reference MIME type or size")
-            try:
-                with Image.open(BytesIO(ref.data), formats=[IMAGE_FORMAT[ref.mime_type]]) as image:
-                    validate_image_dimensions(slot, *image.size)
-                    image.verify()
-            except MediaRequestValidationError:
-                raise
-            except (OSError, ValueError, SyntaxError, StructError, Image.DecompressionBombError):
-                raise MediaRequestValidationError("Invalid reference image or MIME type") from None
+            validate_reference_image(ref.data, ref.mime_type, slot)
     except MediaRequestValidationError as exc:
         raise ImageProviderConfigurationError(str(exc)) from None
+
+
+def validate_reference_image(data: bytes, mime_type: str, slot: ReferenceInputSlot) -> None:
+    """Verify that the original bytes match their advertised format and image bounds."""
+    try:
+        with Image.open(BytesIO(data), formats=[IMAGE_FORMAT[mime_type]]) as image:
+            validate_image_dimensions(slot, *image.size)
+            image.verify()
+    except MediaRequestValidationError:
+        raise
+    except (KeyError, OSError, ValueError, SyntaxError, StructError, Image.DecompressionBombError):
+        raise MediaRequestValidationError("Invalid reference image or MIME type") from None

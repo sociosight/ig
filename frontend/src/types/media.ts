@@ -36,6 +36,7 @@ export interface TechnicalCapabilities {
         provider_cancellation_supported: boolean;
     };
     reference_inputs?: ReferenceInputSlot[];
+    max_total_reference_bytes?: number;
     reference_mime_types: string[];
     output_mime_types: string[];
     max_prompt_characters: number | null;

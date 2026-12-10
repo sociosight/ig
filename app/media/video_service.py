@@ -90,13 +90,14 @@ def resolve_video_references(
     db: Session, request: MediaGenerationRequest, *, tenant_id: str, user_id: str, read_bytes: bool,
     provider: str | None = None, model: str | None = None,
 ) -> list[ResolvedVideoReference]:
-    from app.artifacts.references import reference_slots, resolve_references
+    from app.artifacts.references import resolve_references
     # Selection is persisted in the Job and resolved independently of actor input.
     if provider is None or model is None:
         selection = resolve_video_selection(db, request, tenant_id=tenant_id)
         provider, model = selection.provider, selection.model
-    rows = resolve_references(db, request.references,
-        slots=reference_slots(provider, model, "video"),
+    technical = video_metadata(provider, model).technical
+    rows = resolve_references(db, request.references, slots=technical.reference_inputs,
+        max_total_reference_bytes=technical.max_total_reference_bytes, verify_checksum=True,
         tenant_id=tenant_id, user_id=user_id, store=artifact_store, read_bytes=read_bytes)
     return [ResolvedVideoReference(row.artifact_id, row.mime_type, data, values["role"]) for row, values, data in rows] if read_bytes else []
 

@@ -36,7 +36,7 @@ are persisted. Keep credentials and endpoints in trusted application configurati
 
 From the repository root, build with `uv build --wheel packages/ig-core`.
 Install the resulting wheel into the consumer's environment. The IG backend
-pins `ig-core==0.8.0` to the checkout's package directory in `uv.lock`.
+pins `ig-core==0.9.0` to the checkout's package directory in `uv.lock`.
 Use the [local dependency sync procedure](../../docs/local-development.md#sync-extracted-python-packages)
 after package source changes. The package wheel gate imports the speech interface
 and adapter from site-packages outside the checkout. It also exercises the

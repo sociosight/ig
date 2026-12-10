@@ -1,4 +1,4 @@
-import { attachArtifact, attachmentError, canAttach, type Attachment } from "./references";
+import { attachArtifact, attachmentError, canAttach, referenceSlotConflict, type Attachment, type ReferenceLimits } from "./references";
 import type { Artifact, ReferenceInputSlot } from "../types/media";
 
 // Offsets are textarea UTF-16 offsets, never identities. Role/strength live only
@@ -40,18 +40,18 @@ export function updateAttachments(draft: MentionDraft, references: Attachment[])
     // Card removal leaves the readable label as ordinary text, with no authority.
     return { ...draft, references, mentions: draft.mentions.filter(mention => references.some(ref => ref.artifact_id === mention.artifact_id)) };
 }
-export function mentionChoices(artifact: Artifact, references: Attachment[], slots: ReferenceInputSlot[]) {
+export function mentionChoices(artifact: Artifact, references: Attachment[], slots: ReferenceInputSlot[], limits?: ReferenceLimits) {
     const existing = references.find(ref => ref.artifact_id === artifact.artifact_id);
     if (existing) return slots.filter(slot => slot.roles.includes(existing.role) && !attachmentError(existing, [slot]))
         .map(slot => ({ slot, role: existing.role }));
-    return slots.filter(slot => canAttach(artifact, references, slot)).flatMap(slot => slot.roles.map(role => ({ slot, role })));
+    return slots.filter(slot => !referenceSlotConflict(slot, references, slots) && canAttach(artifact, references, slot, limits)).flatMap(slot => slot.roles.map(role => ({ slot, role })));
 }
 export function insertMention(draft: MentionDraft, trigger: MentionTrigger, artifact: Artifact,
-    slots: ReferenceInputSlot[], role: string, mention_id: string): MentionDraft {
-    const choice = mentionChoices(artifact, draft.references, slots).find(choice => choice.role === role);
+    slots: ReferenceInputSlot[], role: string, mention_id: string, limits?: ReferenceLimits): MentionDraft {
+    const choice = mentionChoices(artifact, draft.references, slots, limits).find(choice => choice.role === role);
     if (!choice) throw new Error("This artifact or role is not eligible for the current reference inputs.");
     const existing = draft.references.find(ref => ref.artifact_id === artifact.artifact_id);
-    const references = existing ? draft.references : attachArtifact(artifact, draft.references, choice.slot, role)
+    const references = existing ? draft.references : attachArtifact(artifact, draft.references, choice.slot, role, limits)
         .map(ref => ref.artifact_id === artifact.artifact_id ? { ...ref, source: "mention" as const } : ref);
     // Labels are snapshots, never looked up to recover an Artifact ID.
     const display_label = (artifact.filename || "artifact").replace(/[\r\n\t]/g, " ").slice(0, 120);
@@ -78,7 +78,7 @@ export function mentionErrors(draft: MentionDraft, slots: ReferenceInputSlot[]):
             : attachmentError(ref!, slots) ? ["A mentioned reference is incompatible with the current selection. Update its card or remove it."] : [];
     });
 }
-export function compilePrompt(draft: MentionDraft, slots: ReferenceInputSlot[]): string {
+export function compilePrompt(draft: MentionDraft, slots: ReferenceInputSlot[], video = false): string {
     const errors = mentionErrors(draft, slots);
     if (errors.length) throw new Error(errors[0]);
     let result = draft.prompt;
@@ -88,7 +88,7 @@ export function compilePrompt(draft: MentionDraft, slots: ReferenceInputSlot[]):
         const slot = slots.find(candidate => candidate.roles.includes(ref.role));
         const roleIndex = slot?.prompt_label
             ? draft.references.slice(0, index + 1).filter(item => slot.roles.includes(item.role)).length : index + 1;
-        const label = slot?.prompt_label ? `${slot.prompt_label} ${roleIndex}`
+        const label = video ? `[[reference:${index + 1}]]` : slot?.prompt_label ? `${slot.prompt_label} ${roleIndex}`
             : ref.role === "first_frame" || ref.role === "last_frame"
                 ? `${ref.role.replace("_", " ")} (reference image ${index + 1})` : `reference ${ref.artifact.media_type} ${index + 1}`;
         result = result.slice(0, mention.start) + label + result.slice(mention.end);

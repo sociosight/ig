@@ -1,5 +1,6 @@
+from base64 import b64decode
 from hashlib import sha256
-from io import RawIOBase
+from io import BytesIO, RawIOBase
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -8,9 +9,14 @@ from unittest.mock import patch
 import anyio
 import av
 import requests
+from PIL import Image
 from sqlalchemy import select
 
 from tests.test_video_generation import VideoTestCase
+from app.artifacts.service import create_artifact
+from app.media.video_service import resolve_video_references
+from ig_core.media.schemas import MediaGenerationRequest
+from ig_core.media.validation import MediaRequestValidationError
 from app.db.models import Artifact, Execution, Job
 from app.jobs.continuation import continue_job
 from app.jobs.vercel_subscriber import process_job
@@ -29,14 +35,37 @@ class HappyWanJobTests(VideoTestCase):
         self.configure({"base_url": BASE_URL,
                         "enabled_models": {"video": ["wan3.0-video", "happywan", "happywan-prime"]}})
         self.store = install_storage(self)
+        self.enterContext(patch("app.media.video_service.artifact_store", self.store))
         self.enterContext(patch("app.jobs.continuation.SessionLocal", self.sessions))
 
-    def submit_happywan(self, *, duration=45, model="happywan", references=None, resolution="480p"):
+    def submit_happywan(self, *, duration=45, model="happywan", references=None, resolution="480p",
+                        prompt="A slow sunrise"):
         return self.submit_video(
             interface_level="hard", selection_policy={"mode": "LOCKED", "candidates": [{"provider": "alibaba", "model": model}]},
             output={"duration_seconds": duration, "resolution": resolution, "audio": True},
-            references=references or [],
+            intent={"description": prompt}, references=references or [],
         )
+
+    def private_png(self, db, role, color):
+        image = BytesIO()
+        Image.new("RGB", (320, 320), color).save(image, "PNG")
+        data = image.getvalue()
+        uri = self.store.put_bytes(filename=f"{role}.png", data=data)
+        row = create_artifact(db, tenant_id="tenant-one", user_id="user-one", media_type="image",
+                              storage_uri=uri, size_bytes=len(data), mime_type="image/png",
+                              media_properties={"sha256": sha256(data).hexdigest(), "width": 320, "height": 320})
+        return {"artifact_id": row.artifact_id, "role": role}, data
+
+    def test_replaced_source_bytes_fail_checksum_before_provider_submission(self):
+        with self.sessions() as db:
+            ref, _ = self.private_png(db, "vehicle", "blue")
+            db.get(Artifact, ref["artifact_id"]).sha256 = "0" * 64
+            db.commit()
+            request = MediaGenerationRequest(media_type="video", references=[ref], intent={"description": "Use the bus"})
+            with self.assertRaisesRegex(MediaRequestValidationError, "checksum"):
+                resolve_video_references(db, request, tenant_id="tenant-one", user_id="user-one",
+                                         provider="alibaba", model="happywan", read_bytes=True)
+        self.http.assert_not_called()
 
     def test_catalog_and_exact_explicit_duration(self):
         catalog = self.client.get("/v2/media/capabilities").json()
@@ -108,8 +137,18 @@ class HappyWanJobTests(VideoTestCase):
         ]
         self.download.return_value = HTTPResponse(chunks=[native], headers={"Content-Type": "video/mp4",
                                                                             "Content-Length": str(len(native))})
+        with self.sessions() as db:
+            fixtures = [self.private_png(db, role, color) for role, color in zip(
+                ("character", "outfit", "environment", "object", "vehicle", "style"),
+                ("yellow", "gray", "green", "blue", "silver", "white"))]
+            db.commit()
+        references = [ref for ref, _ in fixtures]
+        prompt = "Show [[reference:1]] wearing [[reference:2]] in [[reference:3]], carrying [[reference:4]] beside [[reference:5]], in the style of [[reference:6]]."
         with patch("app.jobs.continuation.get_job_queue", return_value=self.queue):
-            job_id = self.submit_happywan().json()["job_id"]
+            response = self.submit_happywan(references=references, prompt=prompt)
+            self.assertEqual(response.status_code, 202, response.text)
+            job_id = response.json()["job_id"]
+            self.assertEqual(self.current_job()[1]["request"]["references"], references)
             anyio.run(process_job, {"job_id": job_id})
             execute_job(job_id)
             _, metadata = self.current_execution()
@@ -119,8 +158,17 @@ class HappyWanJobTests(VideoTestCase):
             continue_job(job_id, metadata["continuation"]["id"])
         self.assertEqual([call.args[0] for call in self.http.call_args_list], ["POST", "GET", "GET"])
         self.assertTrue(all(call.args[1].endswith(f"/tasks/{TASK_ID}") for call in self.http.call_args_list[1:]))
-        self.assertEqual(self.http.call_args_list[0].kwargs["json"]["parameters"]["duration"], 45)
+        payload = self.http.call_args_list[0].kwargs["json"]
+        self.assertEqual(payload["parameters"]["duration"], 45)
+        self.assertEqual(payload["input"]["prompt"].splitlines()[0],
+            "Show Image 1 wearing Image 2 in Image 3, carrying Image 4 beside Image 5, in the style of Image 6.")
+        self.assertEqual([b64decode(entry["url"].split(",", 1)[1]) for entry in payload["input"]["media"]],
+                         [data for _, data in fixtures])
         with self.sessions() as db:
+            for ref, data in fixtures:
+                source = db.get(Artifact, ref["artifact_id"])
+                self.assertEqual(source.sha256, sha256(data).hexdigest())
+                self.assertEqual(b"".join(self.store.iter_bytes(source.storage_uri)), data)
             execution = db.scalar(select(Execution).where(Execution.job_id == job_id))
             self.assertEqual(execution.status, "completed")
             artifact = db.get(Artifact, execution.metadata_json["artifact_id"])
@@ -129,6 +177,12 @@ class HappyWanJobTests(VideoTestCase):
             self.assertEqual(artifact.metadata_json["provider_metadata"]["usage"]["duration_seconds"], 45.01)
             self.assertEqual(artifact.metadata_json["provider_metadata"]["task_id"], TASK_ID)
             artifact_id = artifact.artifact_id
+
+        details = self.client.get(f"/v2/artifacts/{artifact_id}").json()
+        self.assertEqual(details["inputs"], [
+            {**ref, "position": index, "strength": None, "relation": "reference"}
+            for index, ref in enumerate(references)
+        ])
 
         url = f"/v2/artifacts/{artifact_id}/content"
         def fetch(start, stop):

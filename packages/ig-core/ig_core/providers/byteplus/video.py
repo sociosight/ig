@@ -12,7 +12,7 @@ import requests
 from ig_core.artifacts.preview_policy import MAX_VIDEO_BYTES
 from ig_core.media.catalog import GenerationControls, IntegerRange, ModelMetadata, ProviderMetadata
 from ig_core.media.technical import ExecutionBehavior, ReferenceInputSlot, TechnicalCapabilities
-from ig_core.media.validation import MediaRequestValidationError, validate_resolved_video
+from ig_core.media.validation import MediaRequestValidationError, replace_video_reference_mentions, validate_resolved_video
 from ig_core.providers.video import (
     ResolvedVideoRequest, VideoProviderAdapter, VideoProviderCompleted, VideoProviderConfigurationError,
     VideoProviderError, VideoProviderPending, VideoProviderRejected, VideoProviderTerminalError,
@@ -174,7 +174,8 @@ class BytePlusSeedanceVideoProvider(VideoProviderAdapter):
             raise VideoProviderConfigurationError("Video request does not match selected provider/model")
         model = next(item for item in self.CAPABILITIES.models if item.id == self.model)
         validate_resolved_video(request, model)
-        content = [{"type": "text", "text": request.description}]
+        prompt = replace_video_reference_mentions(request.description, ("first frame",) if request.references else ())
+        content = [{"type": "text", "text": prompt}]
         if request.references:
             reference = request.references[0]
             self._validate_image(reference)

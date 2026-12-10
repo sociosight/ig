@@ -119,7 +119,7 @@ test("request builder compiles selected spans but passes raw unselected @text un
         const caps = { interface_levels: { easy: {} }, media_types: [{ id: media, available: true, purposes: [], providers: [{ available: true, models: [model] }] }] };
         const value = insert(draft("Use @hero"), artifact(), role, [input]);
         const request = buildMediaRequest(caps, { ...INITIAL_FORM, media, ...value });
-        assert.equal(request.intent.description, m.compilePrompt(value, [input]));
+        assert.equal(request.intent.description, m.compilePrompt(value, [input], media === "video"));
         assert.doesNotMatch(request.intent.description, /private-uuid|@hero/);
         assert.deepEqual(request.references, r.structuredReferences(value.references));
         assert.equal(buildMediaRequest(caps, { ...INITIAL_FORM, media, prompt: "@unselected" }).intent.description, "@unselected");
@@ -138,4 +138,30 @@ test("numbered image mentions use submitted reference order across semantic role
     assert.equal(m.compilePrompt({ ...text, references: text.references.toReversed() }, [images]), "Place Image 1");
     const frame = r.attachArtifact(artifact("frame"), refs, first);
     assert.match(r.referenceErrors(frame, [first, images])[0], /separately/);
+});
+
+
+test("video request derives neutral mentions from final order and deletion", () => {
+    const semantic = { ...slot, roles: ["character", "style", "object", "vehicle"], strengths: [] };
+    const studio = artifact("studio", "studio.png");
+    const prop = artifact("prop", "prop.png");
+    const refs = r.attachArtifact(studio, [], semantic, "style");
+    let value = insert(draft("Set @prop", refs), prop, "object", [semantic]);
+    assert.equal(m.compilePrompt(value, [semantic], true), "Set [[reference:2]]");
+    value = m.updateAttachments(value, r.moveAttachment(value.references, 1, -1));
+    assert.equal(m.compilePrompt(value, [semantic], true), "Set [[reference:1]]");
+    assert.deepEqual(r.structuredReferences(value.references).map(ref => ref.artifact_id), ["prop", "studio"]);
+    value = m.updateAttachments(value, r.removeAttachment(value.references, "prop"));
+    assert.equal(m.compilePrompt(value, [semantic], true), "Set @prop.png");
+});
+
+test("video slot combinations and total budget apply to picker and mentions", () => {
+    const frames = { ...video, exclusive_group: "frames" };
+    const images = { ...slot, exclusive_group: "references", strengths: [] };
+    const first = r.attachArtifact(artifact("frame"), [], frames);
+    assert.equal(m.mentionChoices(artifact("new"), first, [frames, images]).length, 0);
+    const limits = { maxCount: 3, maxBytes: 15 };
+    assert.equal(r.canAttach(artifact("new"), first, images, limits), false);
+    assert.equal(m.mentionChoices(artifact("new"), first, [video, images], limits).length, 0);
+    assert.match(r.referenceErrors([...first, ...r.attachArtifact(artifact("new"), [], images)], [video, images], limits)[0], /Combined/);
 });

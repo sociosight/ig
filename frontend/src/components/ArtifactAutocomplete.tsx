@@ -2,17 +2,17 @@ import { useEffect, useId, useImperativeHandle, useState, type KeyboardEvent, ty
 import { listArtifactPage } from "../api/artifacts";
 import { safeMessage } from "../api/client";
 import { mentionChoices } from "../lib/mentions";
-import type { Attachment } from "../lib/references";
+import type { Attachment, ReferenceLimits } from "../lib/references";
 import type { Artifact, ArtifactPage, ReferenceInputSlot } from "../types/media";
 import { ReferenceThumbnail } from "./ReferenceAttachments";
 
 export interface AutocompleteHandle { keyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void }
 interface Props {
-    query: string; slots: ReferenceInputSlot[]; references: Attachment[]; listId: string;
+    query: string; slots: ReferenceInputSlot[]; limits?: ReferenceLimits; references: Attachment[]; listId: string;
     onChoose: (artifact: Artifact, role: string) => void; onClose: () => void;
     onActive: (id: string | undefined) => void; ref: Ref<AutocompleteHandle>;
 }
-export function ArtifactAutocomplete({ query, slots, references, listId, onChoose, onClose, onActive, ref }: Props) {
+export function ArtifactAutocomplete({ query, slots, limits, references, listId, onChoose, onClose, onActive, ref }: Props) {
     const [page, setPage] = useState<ArtifactPage | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
@@ -38,13 +38,13 @@ export function ArtifactAutocomplete({ query, slots, references, listId, onChoos
     const [moreController] = useState(() => new AbortController());
     useEffect(() => () => moreController.abort(), [moreController]);
     const rows = page?.items ?? [];
-    const eligible = rows.filter(artifact => mentionChoices(artifact, references, slots).length > 0);
+    const eligible = rows.filter(artifact => mentionChoices(artifact, references, slots, limits).length > 0);
     const active = eligible.length ? eligible[Math.min(index, eligible.length - 1)] : undefined;
     const activeId = active && !pending ? `${listId}-${active.artifact_id}` : undefined;
     useEffect(() => { onActive(activeId); if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
         return () => onActive(undefined); }, [activeId, onActive]);
     function choose(artifact: Artifact) {
-        const choices = mentionChoices(artifact, references, slots);
+        const choices = mentionChoices(artifact, references, slots, limits);
         if (choices.length === 1) onChoose(artifact, choices[0].role);
         else if (choices.length) { setPending(artifact); setRole(""); }
     }
@@ -76,14 +76,14 @@ export function ArtifactAutocomplete({ query, slots, references, listId, onChoos
         {pending ? <div className="mention-role-choice">
             <p>{pending.filename || "Artifact"}: choose its reference role.</p>
             <label htmlFor={roleId}>Mention role</label><select id={roleId} autoFocus value={role} onChange={event => setRole(event.target.value)}>
-                <option value="">Choose a role</option>{mentionChoices(pending, references, slots).map(choice =>
+                <option value="">Choose a role</option>{mentionChoices(pending, references, slots, limits).map(choice =>
                     <option key={choice.role} value={choice.role}>{choice.role.replaceAll("_", " ")}</option>)}
             </select>
             <button type="button" disabled={!role} onClick={() => onChoose(pending, role)}>Insert mention</button>
             <button type="button" onClick={() => setPending(null)}>Back to suggestions</button>
         </div> : <div id={listId} role="listbox" aria-label="Artifact suggestions">
             {rows.map(artifact => {
-                const allowed = mentionChoices(artifact, references, slots).length > 0;
+                const allowed = mentionChoices(artifact, references, slots, limits).length > 0;
                 return <button type="button" role="option" id={`${listId}-${artifact.artifact_id}`} key={artifact.artifact_id}
                     aria-selected={active?.artifact_id === artifact.artifact_id} aria-disabled={!allowed} disabled={!allowed}
                     className="mention-option" onClick={() => choose(artifact)}>

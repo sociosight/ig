@@ -50,6 +50,7 @@ def technical_reason(db, request, adapter, model, reference_rows):
     if request.references:
         try:
             resolve_references(db, request.references, slots=technical.reference_inputs,
+                               max_total_reference_bytes=technical.max_total_reference_bytes,
                                tenant_id=None, user_id=None, rows=reference_rows)
         except MediaRequestValidationError as exc:
             return EligibilityReason(code="REFERENCE_INCOMPATIBLE", message=str(exc))

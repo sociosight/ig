@@ -240,7 +240,7 @@ class ArtifactLibraryTests(contracts.ImageExecutionTestCase):
             with self.assertRaisesRegex(MediaRequestValidationError, "combined size"):
                 resolve_references(db, [{"artifact_id": identity, "role": "style"}] * 2, slots=(slot,),
                                    tenant_id="tenant-one", user_id="user-one", store=router, read_bytes=True)
-            backend.iter_bytes.assert_called_once_with(row_uri, chunk_size=64 * 1024)
+            backend.iter_bytes.assert_not_called()
 
     def test_cross_owner_reference_rejected_before_job(self):
         identity = self.artifact(user="user-two")

@@ -75,6 +75,21 @@ class KlingIntegrationTests(fixtures.VideoTestCase):
         self.assertFalse(catalog()["kling"]["available"])
         self.http.assert_not_called()
 
+    def test_combined_source_budget_rejected_during_admission_across_slots(self):
+        self.configure_kling()
+        references = [{"artifact_id": self.image_reference(), "role": role}
+                      for role in ("first_frame", "character", "vehicle", "object")]
+        with self.sessions() as db:
+            for ref in references:
+                db.get(Artifact, ref["artifact_id"]).size_bytes = 10 * 1024 * 1024
+            db.commit()
+        response = self.submit_video(interface_level="hard", advanced=SELECTION, references=references,
+                                     output={"audio": True, "resolution": "720p", "aspect_ratio": "16:9"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("combined size limit", response.text)
+        self.references.iter_bytes.assert_not_called()
+        self.http.assert_not_called()
+
     def prepare_operation(self, job_id):
         self.http.side_effect = None
         self.http.return_value = HTTPResponse({"code": 0, "data": {"id": TASK, "status": "submitted"}})

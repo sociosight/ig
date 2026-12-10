@@ -1,9 +1,13 @@
 """Shared capability-driven artifact checks. Every lookup remains actor scoped."""
+from hashlib import sha256
+
 from sqlalchemy import select
 from ig_storage import StorageRouter
 from app.db.models import Artifact
 from ig_core.media.reference_images import validate_image_dimensions
-from ig_core.media.validation import MediaRequestValidationError, validate_reference_shape as validate_reference_shape
+from ig_core.media.validation import (
+    MediaRequestValidationError, validate_reference_shape, validate_reference_sizes,
+)
 from app.media.providers.registry import image_provider_registration, video_provider_registration
 
 
@@ -21,13 +25,13 @@ def scoped_reference_artifacts(db, ids, *, tenant_id, user_id):
     ))} if ids else {}
 
 
-def resolve_references(db, references, *, slots, tenant_id, user_id, store=None, read_bytes=False, rows=None):
+def resolve_references(db, references, *, slots, tenant_id, user_id, store=None, read_bytes=False, rows=None,
+                       max_total_reference_bytes=None, verify_checksum=False):
     selected = validate_reference_shape(references, slots)
     if rows is None:
         rows = scoped_reference_artifacts(db, [values.get("artifact_id") for values, _ in selected],
                                           tenant_id=tenant_id, user_id=user_id)
     resolved = []
-    declared_bytes = {}
     for values, slot in selected:
         row = rows.get(values.get("artifact_id"))
         if row is None:
@@ -36,44 +40,51 @@ def resolve_references(db, references, *, slots, tenant_id, user_id, store=None,
             raise MediaRequestValidationError("Reference artifact content was removed")
         if row.media_type not in slot.media_types or row.mime_type not in slot.mime_types:
             raise MediaRequestValidationError("Unsupported reference media or MIME type")
-        if row.size_bytes is not None:
-            if not 0 < row.size_bytes <= slot.max_bytes:
-                raise MediaRequestValidationError("Reference artifact exceeds supported size")
-            if slot.max_total_bytes is not None:
-                total = declared_bytes.get(slot.name, 0) + row.size_bytes
-                if total > slot.max_total_bytes:
-                    raise MediaRequestValidationError("References exceed the combined size limit")
-                declared_bytes[slot.name] = total
         if row.media_type == "image" and row.width is not None and row.height is not None:
             validate_image_dimensions(slot, row.width, row.height)
         resolved.append((row, values, slot))
 
+    validate_reference_sizes(((row.size_bytes, slot) for row, _, slot in resolved), max_total_reference_bytes)
     if not read_bytes:
         return [(row, values, None) for row, values, _ in resolved]
-    result = []
-    read_totals = {}
-    for row, values, slot in resolved:
-        chunks, total = [], 0
-        previous_bytes = read_totals.get(slot.name, 0)
-        try:
-            if slot.max_total_bytes is not None:
+
+    # Check all buffered objects before starting any original download.
+    sizes = []
+    for row, _, slot in resolved:
+        size = row.size_bytes
+        if verify_checksum or max_total_reference_bytes is not None or slot.max_total_bytes is not None:
+            try:
                 backend = store.store_for_locator(row.storage_uri) if isinstance(store, StorageRouter) else store
                 capabilities = getattr(backend, "capabilities", None)
                 if capabilities is not None and not capabilities.streaming_read:
-                    # The private Blob SDK buffers the full object before yielding a chunk.
                     stat = backend.stat(row.storage_uri)
-                    if stat is None or stat.size_bytes is None:
+                    size = stat.size_bytes if stat is not None else None
+                    if size is None:
                         raise MediaRequestValidationError("Reference artifact size is unavailable")
-                    if not 0 < stat.size_bytes <= slot.max_bytes:
-                        raise MediaRequestValidationError("Reference artifact exceeds supported size")
-                    if previous_bytes + stat.size_bytes > slot.max_total_bytes:
-                        raise MediaRequestValidationError("References exceed the combined size limit")
+            except MediaRequestValidationError:
+                raise
+            except Exception:
+                raise MediaRequestValidationError("Reference artifact content is unavailable") from None
+        sizes.append((size, slot))
+    validate_reference_sizes(sizes, max_total_reference_bytes)
+
+    result = []
+    read_totals = {}
+    combined_bytes = 0
+    for row, values, slot in resolved:
+        chunks, total = [], 0
+        digest = sha256() if verify_checksum and row.sha256 else None
+        slot_bytes = read_totals.get(slot.name, 0)
+        try:
             for chunk in store.iter_bytes(row.storage_uri):
                 total += len(chunk)
                 if total > slot.max_bytes:
                     raise MediaRequestValidationError("Reference artifact exceeds supported size")
-                if slot.max_total_bytes is not None and previous_bytes + total > slot.max_total_bytes:
+                if ((slot.max_total_bytes is not None and slot_bytes + total > slot.max_total_bytes)
+                        or (max_total_reference_bytes is not None and combined_bytes + total > max_total_reference_bytes)):
                     raise MediaRequestValidationError("References exceed the combined size limit")
+                if digest is not None:
+                    digest.update(chunk)
                 chunks.append(chunk)
         except MediaRequestValidationError:
             raise
@@ -81,6 +92,9 @@ def resolve_references(db, references, *, slots, tenant_id, user_id, store=None,
             raise MediaRequestValidationError("Reference artifact content is unavailable") from None
         if not total:
             raise MediaRequestValidationError("Reference artifact content is missing")
-        read_totals[slot.name] = previous_bytes + total
+        if digest is not None and digest.hexdigest() != row.sha256:
+            raise MediaRequestValidationError("Reference artifact checksum does not match the original")
+        read_totals[slot.name] = slot_bytes + total
+        combined_bytes += total
         result.append((row, values, b"".join(chunks)))
     return result

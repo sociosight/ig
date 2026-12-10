@@ -1,3 +1,5 @@
+import re
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -50,6 +52,7 @@ def validate_media_request(
             raise MediaRequestValidationError("Video accepts generic controls, not provider parameters")
         if not request.intent.description.strip():
             raise MediaRequestValidationError("Video intent must not be blank")
+        replace_video_reference_mentions(request.intent.description, ("",) * len(request.references))
 
     if (
         request.media_type != "image"
@@ -121,6 +124,21 @@ def validate_media_request(
             f"A maximum of {MAX_IMAGE_REFERENCES} reference images "
             "is supported"
         )
+
+
+_VIDEO_REFERENCE_MENTION = re.compile(r"\[\[reference:([0-9]+)\]\]")
+
+
+def replace_video_reference_mentions(prompt: str, labels: Sequence[str]) -> str:
+    """Translate one-based attachment ordinals using the adapter's original input IDs."""
+    def label(match: re.Match[str]) -> str:
+        ordinal = match[1]
+        if len(ordinal) > len(str(len(labels))) or not 1 <= int(ordinal) <= len(labels):
+            raise MediaRequestValidationError("Prompt reference does not match an attached input",
+                                              code="REFERENCE_MENTION_INVALID")
+        return labels[int(ordinal) - 1]
+
+    return _VIDEO_REFERENCE_MENTION.sub(label, prompt)
 
 
 def video_operation(roles):
@@ -242,9 +260,27 @@ def validate_resolved_video(request, metadata):
     validate_media_request(normalized)
     validate_model_capabilities(normalized, metadata)
     selected = validate_reference_shape(normalized.references, metadata.technical.reference_inputs)
-    for reference, (_, slot) in zip(request.references, selected):
-        if reference.mime_type not in slot.mime_types or not 0 < len(reference.data) <= slot.max_bytes:
-            raise MediaRequestValidationError("Unsupported reference MIME type or size")
+    references_with_slots = [(reference, slot) for reference, (_, slot) in zip(request.references, selected)]
+    if any(reference.mime_type not in slot.mime_types for reference, slot in references_with_slots):
+        raise MediaRequestValidationError("Unsupported reference MIME type")
+    validate_reference_sizes(((len(ref.data), slot) for ref, slot in references_with_slots),
+                             metadata.technical.max_total_reference_bytes)
+
+
+def validate_reference_sizes(sizes, max_total_bytes=None):
+    """Check known source sizes, with both slot and model byte budgets."""
+    totals = {}
+    combined = 0
+    for size, slot in sizes:
+        if size is None:
+            continue
+        if not 0 < size <= slot.max_bytes:
+            raise MediaRequestValidationError("Reference artifact exceeds supported size")
+        combined += size
+        totals[slot.name] = totals.get(slot.name, 0) + size
+        if ((max_total_bytes is not None and combined > max_total_bytes)
+                or (slot.max_total_bytes is not None and totals[slot.name] > slot.max_total_bytes)):
+            raise MediaRequestValidationError("References exceed the combined size limit")
 
 
 def validate_reference_shape(references, slots):

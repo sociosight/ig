@@ -29,7 +29,9 @@ export async function getMediaCapabilities(signal?: AbortSignal): Promise<MediaC
                     const controls = model.capabilities;
                     const technical = model.technical;
                     return typeof model.usable === "boolean" && (technical === null || (
-                        technical.version === 1 && validSlots(technical.reference_inputs) && strings(technical.input_media) && strings(technical.output_media)
+                        technical.version === 1 && validSlots(technical.reference_inputs)
+                        && (technical.max_total_reference_bytes === undefined
+                            || (Number.isSafeInteger(technical.max_total_reference_bytes) && technical.max_total_reference_bytes > 0)) && strings(technical.input_media) && strings(technical.output_media)
                         && strings(technical.operations) && strings(technical.reference_mime_types)
                         && strings(technical.output_mime_types)
                         && ["synchronous", "asynchronous"].includes(technical.execution.mode)

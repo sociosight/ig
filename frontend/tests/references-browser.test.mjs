@@ -179,7 +179,7 @@ test("browser @mentions: autocomplete, explicit role, keyboard, reuse, deletion,
     assert.equal(await evaluate(`document.querySelectorAll('.reference-card select').length`),1);
     await evaluate(`document.querySelector('.generate-button').click()`);await wait(`window.payloads.length===2`);
     assert.deepEqual(await evaluate('window.payloads[1].references'),[{artifact_id:'first',role:'first_frame'}]);
-    assert.equal(await evaluate('window.payloads[1].intent.description'),'Animate first frame (reference image 1)');
+    assert.equal(await evaluate('window.payloads[1].intent.description'),'Animate [[reference:1]]');
     await evaluate(`document.querySelector('textarea').focus()`);await change('textarea','Animate a scene');
     await wait(`document.querySelectorAll('.reference-card').length===0`);
     // A manually attached reference survives deletion of its only mention.

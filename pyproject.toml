@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.13,<3.14"
 
 dependencies = [
-    "ig-core==0.8.0",
+    "ig-core==0.9.0",
     "ig-queue==0.1.0",
     "ig-storage==0.1.1",
     "fastapi==0.141.1",

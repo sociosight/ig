@@ -7,17 +7,17 @@ from unittest.mock import patch
 import av
 from PIL import Image
 
-from ig_core.media.validation import MediaRequestValidationError
-from ig_core.providers.kling.video import BASE_URL, MODEL, KlingVideoProvider
+from ig_core.media.validation import MediaRequestValidationError, validate_resolved_video
+from ig_core.providers.kling.video import BASE_URL, IMAGE_LIMIT, MODEL, KlingVideoProvider
 from ig_core.providers.video import (
     ResolvedVideoReference, ResolvedVideoRequest, VideoProviderConfigurationError,
     VideoProviderError, VideoProviderRejected, VideoProviderTerminalError,
 )
 
 
-def make_image():
+def make_image(color="black"):
     output = BytesIO()
-    Image.new("RGB", (320, 320), "black").save(output, "PNG")
+    Image.new("RGB", (320, 320), color).save(output, "PNG")
     return output.getvalue()
 
 
@@ -81,6 +81,32 @@ class KlingTests(TestCase):
         ):
             with self.assertRaises(MediaRequestValidationError):
                 self.adapter.submit(invalid)
+        self.http.assert_not_called()
+
+    def test_frame_reorder_preserves_id_association_and_aggregate_limit(self):
+        roles = ("character", "outfit", "environment", "object", "vehicle", "style", "pose", "composition")
+        refs = [ResolvedVideoReference(role, "image/png", make_image(color), role)
+                for role, color in zip(roles, ("red", "gray", "green", "blue", "silver", "black", "orange", "white"))]
+        first = ResolvedVideoReference("first", "image/png", make_image("yellow"))
+        ordered = [*refs[:4], first, *refs[4:], replace(refs[0], artifact_id="another-character")]
+        self.response.json.return_value = {"code": 0, "data": {"id": "42", "status": "processing"}}
+        self.adapter.submit(replace(self.request, references=ordered,
+                                    description="Pan from [[reference:5]] to [[reference:4]] beside [[reference:6]]."))
+        prompt, *contents = self.http.call_args.kwargs["json"]["contents"]
+        self.assertEqual(prompt["text"].splitlines()[0], "Pan from @Image5 to @Image4 beside @Image6.")
+        self.assertEqual(contents[0]["id"], "Image5")
+        self.assertEqual(contents[0]["type"], "first_frame")
+        self.assertEqual(len(contents), 10)
+        self.assertEqual({entry["id"]: base64.b64decode(entry["url"]) for entry in contents},
+                         {f"Image{i}": ref.data for i, ref in enumerate(ordered, 1)})
+        self.assertIn("Use @Image6 as a vehicle reference.", prompt["text"])
+
+        maximum = b"x" * IMAGE_LIMIT
+        large = [replace(ref, data=maximum) for ref in ordered[:2] + [first]]
+        validate_resolved_video(replace(self.request, references=large), self.adapter.CAPABILITIES.models[0])
+        self.http.reset_mock()
+        with self.assertRaisesRegex(MediaRequestValidationError, "combined size"):
+            self.adapter.submit(replace(self.request, references=large + [refs[2]]))
         self.http.assert_not_called()
 
     def test_poll_and_bounded_download(self):

@@ -72,9 +72,10 @@ class HappyWanAdapterTests(unittest.TestCase):
     def test_frame_modes_and_ordered_private_reference_mode(self):
         first, last = reference("first_frame"), reference("last_frame", "blue")
         for refs in ([first], [last], [last, first]):
-            self.adapter().submit(self.request(aspect_ratio=None, references=refs))
+            self.adapter().submit(self.request(description="Start from [[reference:1]].", aspect_ratio=None, references=refs))
             payload = self.http.call_args.kwargs["json"]
             self.assertEqual(payload["parameters"]["ratio"], "adaptive")
+            self.assertEqual(payload["input"]["prompt"], f'Start from {refs[0].role.replace("_", " ")}.')
             self.assertEqual(payload["parameters"]["reference_task_type"], "auto")
             self.assertEqual([entry["type"] for entry in payload["input"]["media"]], [ref.role for ref in refs])
         refs = [reference("character"), reference("environment", "green"), reference("reference", "blue")]
@@ -83,19 +84,43 @@ class HappyWanAdapterTests(unittest.TestCase):
         payload = self.http.call_args.kwargs["json"]
         self.assertEqual(payload["parameters"]["reference_task_type"], "reference")
         self.assertEqual(payload["parameters"]["ratio"], "21:9")
-        self.assertEqual(payload["input"]["prompt"], prompt)
+        self.assertEqual(payload["input"]["prompt"].splitlines(), [
+            prompt, "Use Image 1 as the character reference.", "Use Image 2 as the environment reference.",
+        ])
         for item, ref in zip(payload["input"]["media"], refs, strict=True):
             self.assertEqual(item["type"], "reference_image")
             self.assertTrue(item["url"].startswith("data:image/png;base64,"))
             self.assertEqual(b64decode(item["url"].split(",", 1)[1]), ref.data)
 
+    def test_six_roles_and_eight_image_boundary(self):
+        roles = ("character", "outfit", "environment", "object", "vehicle", "style", "pose", "composition")
+        colors = ("red", "orange", "green", "blue", "purple", "white", "black", "gray")
+        refs = [reference(role, color) for role, color in zip(roles, colors)]
+        for model in MODELS:
+            self.adapter(model).submit(self.request(model, references=refs[:6],
+                description="[[reference:1]] wears [[reference:2]] in [[reference:3]], holding [[reference:4]] beside [[reference:5]], in the style of [[reference:6]]."))
+            payload = self.http.call_args.kwargs["json"]["input"]
+            self.assertEqual(payload["prompt"].splitlines()[0],
+                "Image 1 wears Image 2 in Image 3, holding Image 4 beside Image 5, in the style of Image 6.")
+            self.assertEqual([b64decode(entry["url"].split(",", 1)[1]) for entry in payload["media"]],
+                             [ref.data for ref in refs[:6]])
+            self.adapter(model).submit(self.request(model, references=refs))
+            self.assertEqual(len(self.http.call_args.kwargs["json"]["input"]["media"]), 8)
+        self.http.reset_mock()
+        with self.assertRaises(MediaRequestValidationError):
+            self.adapter().submit(self.request(references=refs + [reference("object")]))
+        with self.assertRaisesRegex(MediaRequestValidationError, "does not match an attached input"):
+            self.adapter().submit(self.request(description="Use [[reference:7]]", references=refs[:6]))
+        self.http.assert_not_called()
+
     def test_invalid_references_no_transport(self):
         first = reference("first_frame")
         for refs in ([first, reference("character")], [first, first], [reference("voice_track")],
                      [reference("last_frame", size=(239, 256))], [replace(first, data=b"not PNG")],
-                     [replace(first, data=b"x" * (1024 * 1024 + 1))]):
+                     [replace(first, data=b"x" * (1024 * 1024 + 1))],
+                     [replace(first, mime_type="image/jpeg")], [reference("last_frame", size=(4600, 4600))]):
             with self.assertRaises(MediaRequestValidationError):
-                self.adapter().submit(self.request(aspect_ratio=None, references=refs))
+                self.adapter().submit(self.request(description="Start from [[reference:1]].", aspect_ratio=None, references=refs))
         with self.assertRaisesRegex(MediaRequestValidationError, "adaptive"):
             self.adapter().submit(self.request(references=[first]))
         for origin in ("https://dashscope-intl.aliyuncs.com", "https://example.test", ORIGIN + ":8443"):

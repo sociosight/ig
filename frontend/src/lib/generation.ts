@@ -1,5 +1,5 @@
 import { compilePrompt, type ArtifactMention } from "./mentions";
-import { referenceErrors, sharedReferenceSlots, structuredReferences, type Attachment } from "./references";
+import { referenceErrors, sharedReferenceSlots, structuredReferences, type Attachment, type ReferenceLimits } from "./references";
 import type { ModelSelectionPolicy, Artifact, GenerationCapabilities, GenerationResult, GenerationSubmission, InterfaceLevel,
     MediaCapabilities, MediaCapability, MediaGenerationRequest, MediaModel, MediaType, MusicOptions, SpeechCapabilities, SpeechOptions } from "../types/media";
 import type { JobDetail } from "../types/Job";
@@ -34,7 +34,7 @@ export interface LabForm {
     references: Attachment[];
     mode: InterfaceLevel; media: MediaType; prompt: string; purpose: string;
     provider: string; model: string; aspect: string; quality: string; style: string;
-    resolution: string; duration?: number | null; audio: boolean; count: number | null;
+    resolution: string; duration?: number | null; audio: boolean; audioExplicit?: boolean; count: number | null;
 }
 export const INITIAL_FORM: LabForm = {
     mentions: [], references: [],
@@ -118,9 +118,17 @@ export function resolveLabForm(capabilities: MediaCapabilities, form: LabForm) {
     const controls = sharedControls(preferred ? [preferred] : provider ? models : fallbackModels);
     const referenceModels = preferred ? [preferred] : provider ? models.filter(model => model.id === provider.default_model) : fallbackModels;
     const referenceSlots = sharedReferenceSlots(referenceModels.map(model => model.technical?.reference_inputs ?? []));
+    const declaredCountLimits = referenceModels.flatMap(model => model.capabilities.max_references ?? []);
+    const declaredByteLimits = referenceModels.flatMap(model => model.technical?.max_total_reference_bytes ?? []);
+    const referenceLimits: ReferenceLimits | undefined = media?.id === "video" && referenceModels.length ? {
+        maxCount: declaredCountLimits.length ? Math.min(...declaredCountLimits) : undefined,
+        maxBytes: declaredByteLimits.length ? Math.min(...declaredByteLimits) : undefined,
+    } : undefined;
     const validDefault = !provider || !!(provider.default_model_available && providerDefault);
     const sourceAspect = media?.id === "video" && !!controls?.first_frame_aspect_from_source && videoOperation(form.references) === "image_to_video";
     const videoControlError = media?.id !== "video" ? null :
+        sourceAspect && form.aspect ? "Use the source aspect ratio or choose a model that supports the selected ratio." :
+        controls?.native_audio_required && form.audioExplicit && !form.audio ? "This model requires native audio. Enable it or choose another model." :
         form.resolution && !controls?.resolutions.includes(form.resolution) ? "Choose a resolution supported by the selected model." :
         !sourceAspect && form.aspect && !controls?.aspect_ratios.includes(form.aspect) ? "Choose an aspect ratio supported by the selected model." :
         form.audio && !controls?.audio ? "Choose a model that supports audio, or turn audio off." : null;
@@ -153,7 +161,7 @@ export function resolveLabForm(capabilities: MediaCapabilities, form: LabForm) {
         duration,
         count: bounded(form.count, controls?.count ?? null), audio: media?.id === "video" ? (form.audio || !!controls?.native_audio_required) : false,
     };
-    return { mediaOptions, media, providers, provider, models, controls, values, referenceSlots,
+    return { mediaOptions, media, providers, provider, models, controls, values, referenceSlots, referenceLimits,
         audioOperations, audioOperation, speech, music, musicError, durationError, videoControlError, sourceAspect,
         preferredName: automatic?.display_name ?? audioModel?.display_name, providerDefaultAvailable: validDefault,
         usable: !!media && !!controls && (!!selectedModel || validDefault) && (media.id !== "audio" || !!audioModel) };
@@ -167,17 +175,14 @@ export function resolveSpeechOptions(capabilities: SpeechCapabilities, options?:
 }
 
 export function buildMediaRequest(capabilities: MediaCapabilities, form: LabForm): MediaGenerationRequest {
-    const { values, usable, controls, referenceSlots, speech, music, musicError, durationError, videoControlError } = resolveLabForm(capabilities, form);
+    const { values, usable, controls, referenceSlots, referenceLimits, speech, music, musicError, durationError, videoControlError } = resolveLabForm(capabilities, form);
     if (!usable) throw new Error("Choose an available media type and a supported model or default.");
     if (durationError || videoControlError) throw new Error(durationError || videoControlError || "Unsupported video option");
     if (musicError) throw new Error(musicError);
     if (!values.prompt.trim()) throw new Error("Describe what you want to generate.");
-    const errors = referenceErrors(form.references, referenceSlots);
+    const errors = referenceErrors(form.references, referenceSlots, referenceLimits);
     if (errors.length) throw new Error(errors[0]);
-    if (values.media === "video" && controls && form.references.length > controls.max_references) {
-        throw new Error(`This model accepts up to ${controls.max_references} video references.`);
-    }
-    const base = { ...(form.references.length ? { references: structuredReferences(form.references) } : {}), interface_level: values.mode, intent: { description: compilePrompt(form, referenceSlots) },
+    const base = { ...(form.references.length ? { references: structuredReferences(form.references) } : {}), interface_level: values.mode, intent: { description: compilePrompt(form, referenceSlots, values.media === "video") },
         ...(values.provider ? { advanced: { provider: values.provider, ...(values.model ? { model: values.model } : {}) } } : {}) };
     if (values.media === "audio" && speech) return {
         ...base, media_type: "audio", operation: "text_to_speech", output: resolveSpeechOptions(speech, values.speech),
