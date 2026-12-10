@@ -11,6 +11,7 @@ from app.db.models import TenantProviderConfig
 from app.media.capabilities import media_capabilities
 from app.media.model_governance import ModelGovernanceError
 from app.tenancy.provider_configs import ProviderNotConfiguredError, set_provider_config
+from app.text.models import PROVIDER as TEXT_PROVIDER, tenant_text_models
 
 router = APIRouter(prefix="/tenant/model-governance", tags=["tenant-model-governance"], route_class=ProviderAdminRoute)
 
@@ -37,6 +38,21 @@ def governance_document(db, tenant_id, *, rows=None, include_unconfigured=False)
                 "restricted": isinstance(restrictions, dict) and media.id in restrictions,
                 "default_model": provider.default_model, "configuration_error": provider.configuration_error,
                 "models": [model.model_dump(mode="json") for model in provider.models]})
+    if TEXT_PROVIDER in providers:
+        text = tenant_text_models(rows.get(TEXT_PROVIDER))
+        discovery = text.discovery()
+        providers[TEXT_PROVIDER]["media"].append({
+            "media_type": "text", "default_override": text.default.model if text.default else None,
+            "default_model": discovery["default_model"], "restricted": True,
+            "configuration_error": text.configuration_error, "models": [
+                {
+                    **model,
+                    "known": True, "supported": model["eligibility"]["compatible"] and model["eligibility"]["available"],
+                    "available": model["eligibility"]["available"], "usable": model["eligibility"]["eligible"],
+                }
+                for model in discovery["models"]
+            ],
+        })
     return {"providers": list(providers.values())}
 
 
@@ -47,7 +63,7 @@ def read_governance(context=Depends(get_admin_tenant_context), db: Session = Dep
 
 class ModelPolicyUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    media_type: Literal["image", "video", "audio"]
+    media_type: Literal["image", "video", "audio", "text"]
     enabled_models: list[str] | None = Field(default=None, max_length=100)
     default_model: str | None = Field(default=None, max_length=200)
 

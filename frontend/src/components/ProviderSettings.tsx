@@ -10,6 +10,7 @@ function ModelPolicyFields({ media, policy, onChange }: {
     policy: ModelPolicyUpdate;
     onChange: (policy: ModelPolicyUpdate) => void;
 }) {
+    const text = media.media_type === "text";
     const selected = policy.enabled_models;
     const defaultModels = media.models.filter(model => model.supported && model.enabled_by_default !== false).map(model => model.id);
     const eligible = (id: string) => (selected ?? defaultModels).includes(id);
@@ -18,39 +19,49 @@ function ModelPolicyFields({ media, policy, onChange }: {
         const current = media.models.find(model => model.id === policy.default_model);
         onChange({
             enabled_models: models,
-            default_model: current?.supported && (models ?? defaultModels).includes(current.id) ? current.id : null,
+            default_model: text ? policy.default_model
+                : current?.supported && (models ?? defaultModels).includes(current.id) ? current.id : null,
         });
     }
 
     return <fieldset className="settings-fields">
-        <legend>{media.media_type} models</legend>
+        <legend>{text ? "Text" : media.media_type} models</legend>
         <p>Saved default: {media.models.find(model => model.id === media.default_model)?.display_name ?? "None"}</p>
         {media.configuration_error && <p role="alert">{media.configuration_error}</p>}
-        {media.models.some(model => model.enabled_by_default === false) &&
+        {!text && media.models.some(model => model.enabled_by_default === false) &&
             <p>Check Gemini project billing and music model access before enabling music generation.</p>}
-        <label className="settings-check">
+        {text && <p>Enable each text model this tenant may use. Text generation uses the saved provider credential.</p>}
+        {!text && <label className="settings-check">
             <input type="checkbox" checked={selected !== null} onChange={event => changeModels(event.target.checked
                 ? defaultModels : null)} />
             Restrict enabled models
-        </label>
+        </label>}
         {media.models.map(model => <label className="settings-check" key={model.id}>
             <input type="checkbox" disabled={(!selected && model.enabled_by_default !== false) || !model.supported} checked={model.supported && eligible(model.id)}
                 onChange={event => changeModels(event.target.checked
                     ? [...(selected ?? defaultModels), model.id]
                     : (selected ?? defaultModels).filter(id => id !== model.id))} />
             {model.display_name}
+            {model.recommended && <span>Recommended</span>}
+            {text && model.eligibility?.reasons.filter(reason => reason.code !== "MODEL_DISABLED").map(reason =>
+                <span key={reason.code}>{reason.message}</span>)}
             {model.lifecycle.deprecated && <span>
                 Deprecated{model.lifecycle.sunset_at ? ` · Sunset ${model.lifecycle.sunset_at}` : ""}
             </span>}
         </label>)}
         <label>Default {media.media_type} model
             <select value={policy.default_model ?? ""} onChange={event => onChange({ ...policy, default_model: event.target.value || null })}>
-                <option value="">Automatic</option>
+                <option value="">{text ? "Use recommended model" : "Automatic"}</option>
                 {media.models.map(model => <option key={model.id} value={model.id} disabled={!model.supported || !eligible(model.id)}>
                     {model.display_name}
+            {model.recommended && <span>Recommended</span>}
+            {text && model.eligibility?.reasons.filter(reason => reason.code !== "MODEL_DISABLED").map(reason =>
+                <span key={reason.code}>{reason.message}</span>)}
                 </option>)}
             </select>
         </label>
+        {text && policy.default_model && !eligible(policy.default_model) &&
+            <p role="status">The configured default is disabled. Default requests will be rejected until it is enabled or replaced.</p>}
     </fieldset>;
 }
 

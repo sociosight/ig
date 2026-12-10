@@ -36,7 +36,7 @@ are persisted. Keep credentials and endpoints in trusted application configurati
 
 From the repository root, build with `uv build --wheel packages/ig-core`.
 Install the resulting wheel into the consumer's environment. The IG backend
-pins `ig-core==0.10.0` to the checkout's package directory in `uv.lock`.
+pins `ig-core==0.11.0` to the checkout's package directory in `uv.lock`.
 Use the [local dependency sync procedure](../../docs/local-development.md#sync-extracted-python-packages)
 after package source changes. The package wheel gate imports the speech interface
 and adapter from site-packages outside the checkout. It also exercises the
@@ -117,3 +117,7 @@ host availability and authorized `ReferenceMetadata` from `ig_core.media.technic
 The resolver uses the same validation and selection policy as IG and performs no
 provider or storage requests. See the [standalone example and resolver
 contract](../../docs/ig-0024e1-capability-resolver.md).
+
+For text model discovery, enablement and default resolution, see
+[IG#0026A](../../docs/ig-0026a-text-generation-lab.md). Trusted callers can
+continue to supply an explicit runtime model and a caller-owned Pydantic schema.

@@ -185,3 +185,6 @@ async def drive_unavailable(request, exc):
 
 from app.api.model_governance import router as model_governance_router
 app.include_router(model_governance_router, prefix="/v2")
+
+from app.api.text import router as text_router
+app.include_router(text_router, prefix="/v2")

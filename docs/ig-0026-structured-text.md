@@ -6,6 +6,10 @@ templates and schemas, model configuration, budgets, per-user attribution, and
 persistence. A successful result leaves the decision to apply a suggestion
 with the caller.
 
+IG#0026A adds a governed model catalog and Generation Lab while preserving this
+explicit Python interface. See [IG#0026A](ig-0026a-text-generation-lab.md) for
+recommended defaults, host enablement, and the current wheel build.
+
 ## Install the wheel
 
 Check out the IG#0026 release commit from `sociosight/ig`. Run the build from

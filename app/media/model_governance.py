@@ -22,7 +22,7 @@ def _mapping(config, key):
     if not isinstance(config, dict):
         raise ModelGovernanceError("Provider configuration must be an object")
     value = config.get(key, {})
-    if not isinstance(value, dict) or set(value) - {"image", "video", "audio"}:
+    if not isinstance(value, dict) or set(value) - {"image", "video", "audio", "text"}:
         raise ModelGovernanceError("Invalid model governance structure")
     return value
 
@@ -66,6 +66,9 @@ def model_policy(adapter, config, media):
     # Empty legacy values historically meant adapter default. Explicit media defaults must be valid.
     if media in defaults and not configured:
         raise ModelGovernanceError("Default model must be a registered model ID")
+    if media == "text":
+        return ModelPolicy(tuple(allowed), configured or adapter.DEFAULT_MODEL,
+                           "tenant_default" if configured else "adapter_default")
     if configured:
         validate_selected_model(adapter, config, media, configured)
         return ModelPolicy(tuple(allowed), configured, "tenant_default")
@@ -86,7 +89,11 @@ def resolve_model(adapter, config, media, explicit=None):
 
 def provider_adapters(provider):
     from app.media.providers.registry import MEDIA_PROVIDERS
-    return {media: registry[provider] for media, registry in MEDIA_PROVIDERS.items() if provider in registry}
+    from app.text.models import OpenAITextCatalog, PROVIDER
+    adapters = {media: registry[provider] for media, registry in MEDIA_PROVIDERS.items() if provider in registry}
+    if provider == PROVIDER:
+        adapters["text"] = OpenAITextCatalog
+    return adapters
 
 
 def validate_provider_model_config(provider, config):
@@ -102,7 +109,9 @@ def validate_provider_model_config(provider, config):
         if set(_mapping(config, key)) - set(adapters):
             raise ModelGovernanceError("Model governance media type is not supported by this provider")
     for media, adapter in adapters.items():
-        model_policy(adapter, config, media)
+        policy = model_policy(adapter, config, media)
+        if media == "text" and policy.source == "tenant_default":
+            registered_model(adapter, policy.default)
 
 
 def apply_model_policy(config, media, enabled_models, default_model):

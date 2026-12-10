@@ -31,6 +31,21 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 .lab-controls .lab-check { flex-direction: row; align-items: center; padding-top: 2rem; }
 .lab-check input { width: 18px; height: 18px; }
 .lab-results { margin-top: 2.5rem; }
+.text-generation-form label { display: grid; gap: 0.4rem; margin-bottom: 1rem; font-weight: 550; }
+.text-generation-form textarea, .text-generation-form select, .text-generation-form input {
+    width: min(100%, 38rem); font: inherit; font-weight: 400; color: #18181b; background: white;
+    border: 1px solid #d4d4d8; padding: 0.7rem; border-radius: 7px; min-height: 44px;
+}
+.text-generation-form textarea { resize: vertical; min-height: 95px; line-height: 1.6; }
+.text-generation-form details { margin: 0 0 1rem; }
+.text-generation-form details label:first-of-type { margin-top: 0.75rem; }
+.text-generation-output {
+    padding: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; background: #f4f4f5;
+    border: 1px solid #e4e4e7; border-radius: 7px; max-height: 26rem; overflow: auto; line-height: 1.5;
+}
+.text-generation-metadata { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.5rem 1rem; }
+.text-generation-metadata dt { color: #52525b; }
+.text-generation-metadata dd { margin: 0; overflow-wrap: anywhere; }
 .media-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 1.5rem; }
 .media-result { min-width: 0; padding: 1rem; background: white; border-radius: 10px; border: 1px solid #e4e4e7; }
 .result-heading, .job-header, .execution-header { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin-bottom: 1rem; }

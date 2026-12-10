@@ -14,6 +14,9 @@ import { LegacyImageHistory } from "./LegacyImageHistory";
 import { editorFormErrors, restrictedCapabilities, type EditorPolicy } from "../lib/editor";
 import type { MediaGenerationRequest, ModelSelectionResult } from "../types/media";
 
+import { getTextCapabilities, type TextCapabilities } from "../api/text";
+import { TextGenerationPanel } from "./TextGenerationPanel";
+
 interface Props {
     results: GenerationResult[]; receipts: GenerationSubmission[]; loading: boolean;
     error: string | null; onRefresh: () => void; onAccepted: (receipt: GenerationSubmission) => void;
@@ -22,6 +25,9 @@ interface Props {
 }
 export function GenerationLab({ results, receipts, loading, error, onRefresh, onAccepted, editor }: Props) {
     const [capabilities, setCapabilities] = useState<MediaCapabilities | null>(null);
+    const [textCapabilities, setTextCapabilities] = useState<TextCapabilities | null>(null);
+    const [textSelected, setTextSelected] = useState(false);
+    const [textCapabilityError, setTextCapabilityError] = useState("");
     const [capLoading, setCapLoading] = useState(true);
     const [capError, setCapError] = useState<string | null>(null);
     const [revision, setRevision] = useState(0);
@@ -40,6 +46,16 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
             if (!controller.signal.aborted) { setCapabilities(editor ? restrictedCapabilities(value, editor.policy) : value); setCapError(null); }
         }).catch(error => { if (!controller.signal.aborted) setCapError(safeMessage(error instanceof Error ? error.message : null)); })
             .finally(() => { if (!controller.signal.aborted) setCapLoading(false); });
+        return () => controller.abort();
+    }, [revision, editor]);
+    useEffect(() => {
+        if (editor) return;
+        const controller = new AbortController();
+        void getTextCapabilities(controller.signal).then(value => {
+            if (!controller.signal.aborted) { setTextCapabilities(value); setTextCapabilityError(""); }
+        }).catch(() => {
+            if (!controller.signal.aborted) setTextCapabilityError("Unable to refresh text capabilities.");
+        });
         return () => controller.abort();
     }, [revision, editor]);
     useEffect(() => () => {
@@ -102,7 +118,7 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
     }
     const unmatched = receipts.filter(receipt => !results.some(result => matchesSubmission(result, receipt)));
     return <>
-        <div className="lab-heading"><div><h1>{editor ? "Advanced Generation Editor" : "Generation Lab"}</h1><p>Generate media through your tenant’s available capabilities.</p></div>
+        <div className="lab-heading"><div><h1>{editor ? "Advanced Generation Editor" : "Generation Lab"}</h1><p>Generate through your tenant’s available capabilities.</p></div>
             <button type="button" className="secondary-button" disabled={capLoading} onClick={() => { checkingSelection.current?.abort(); setEligibility(null); setSelectionError(""); setCapLoading(true); setCapError(null); setRevision(value => value + 1); }}>Refresh capabilities</button></div>
         {capLoading && <p role="status">Loading generation capabilities…</p>}
         {capError && <div className="error" role="alert">{capError} You can still use Jobs and Executions.</div>}
@@ -110,18 +126,23 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
         {preservedErrors.map(message => <p key={message} role="alert" className="error">{message}</p>)}
         {editor && preservedErrors.length > 0 && <p className="lab-help">Preserved selection: {form.media} · {form.provider || "Auto provider"} · {form.model || "Auto model"} · {form.aspect} · {form.resolution} {form.duration != null ? `· ${form.duration}s` : ""}</p>}
         {!capLoading && !capError && resolved && capabilities && <form className="lab-form" onSubmit={generate}>
-            <fieldset disabled={submitting || editor?.policy.model_switching === false} className="lab-fieldset"><legend>Mode</legend><div className="lab-segments">
+            <fieldset hidden={textSelected} disabled={submitting || editor?.policy.model_switching === false} className="lab-fieldset"><legend>Mode</legend><div className="lab-segments">
                 {(Object.keys(capabilities.interface_levels).filter(mode => ["easy", "medium", "hard"].includes(mode)) as InterfaceLevel[]).map(mode => <button type="button" key={mode}
                     aria-pressed={form.mode === mode} onClick={() => update({ mode, provider: "", model: "" })}>{humanize(mode)}</button>)}
             </div></fieldset>
-            {resolved.mediaOptions.length === 0 ? <p className="empty">No media generation capabilities are available in this mode for your tenant.</p> : <>
+            {resolved.mediaOptions.length === 0 && !textCapabilities ? <p className="empty">No media generation capabilities are available in this mode for your tenant.</p> : <>
                 <fieldset disabled={submitting} className="lab-fieldset"><legend>Media</legend><div className="lab-segments">
                     {capabilities.media_types.filter(media => media.id === "image" || media.id === "video" || (media.id === "audio" && resolved.mediaOptions.includes(media))).map(media => <button type="button" key={media.id}
-                        disabled={!resolved.mediaOptions.includes(media)} aria-pressed={resolved.values.media === media.id}
-                        onClick={() => update({ media: media.id as MediaType, provider: "", model: "" })}>
+                        disabled={!resolved.mediaOptions.includes(media)} aria-pressed={!textSelected && resolved.values.media === media.id}
+                        onClick={() => {
+                            setTextSelected(false);
+                            if (!textSelected || resolved.values.media !== media.id) update({ media: media.id as MediaType, provider: "", model: "" });
+                        }}>
                         {humanize(media.id)}{!resolved.mediaOptions.includes(media) ? " · unavailable" : ""}</button>)}
+                    {textCapabilities && <button type="button" aria-pressed={textSelected}
+                        onClick={() => setTextSelected(true)}>Text</button>}
                 </div></fieldset>
-                <fieldset disabled={submitting} className="lab-fieldset">
+                {!textSelected && resolved.mediaOptions.length > 0 && <fieldset disabled={submitting} className="lab-fieldset">
                     <legend className="sr-only">Generation request</legend>
                     {resolved.values.media === "audio" && <fieldset className="lab-fieldset"><legend>Audio type</legend>
                         <div className="lab-segments">
@@ -206,12 +227,16 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                     <button className="generate-button" type="submit" disabled={(eligibility !== null && eligibility.selected === null) || !resolved.usable || !form.prompt.trim() || (!!resolved.speech && form.prompt.trim().length > resolved.speech.max_text_characters) || submitting || attachmentErrors.length > 0 || preservedErrors.length > 0 || !!resolved.videoControlError || !!resolved.durationError || !!resolved.musicError
                         || (!!resolved.music && form.prompt.trim().length > resolved.music.max_prompt_characters)}>
                         {submitting ? "Submitting…" : `Generate ${resolved.music ? "music" : resolved.values.media}`}</button>
-                </fieldset>
+                </fieldset>}
             </>}
         </form>}
-        {submitError && <p className="error" role="alert">{submitError}</p>}
-        {acceptedMessage && <p className="generation-status" role="status">Generation accepted. Follow its progress below; you can submit another request.</p>}
-        <section className="lab-results" aria-label="Recent generations"><div className="section-heading"><h2>Recent generations</h2>
+        {textSelected && textCapabilityError && <p className="error" role="alert">{textCapabilityError}</p>}
+        {textCapabilities && <div hidden={!textSelected}>
+            <TextGenerationPanel capabilities={textCapabilities} />
+        </div>}
+        {!textSelected && submitError && <p className="error" role="alert">{submitError}</p>}
+        {!textSelected && acceptedMessage && <p className="generation-status" role="status">Generation accepted. Follow its progress below; you can submit another request.</p>}
+        {!textSelected && <section className="lab-results" aria-label="Recent generations"><div className="section-heading"><h2>Recent generations</h2>
             <button type="button" className="secondary-button" onClick={onRefresh} disabled={loading}>{loading ? "Refreshing…" : "Refresh results"}</button></div>
             {error && <p className="error" role="alert">{error}</p>}
             {!loading && !results.length && !unmatched.length && <p className="empty">No recent generation Jobs.</p>}
@@ -223,7 +248,7 @@ export function GenerationLab({ results, receipts, loading, error, onRefresh, on
                 </article>)}
                 {results.map(result => <MediaResultCard key={result.job_id} result={result} />)}
             </div>
-        </section>
-        {!editor && <LegacyImageHistory />}
+        </section>}
+        {!editor && !textSelected && <LegacyImageHistory />}
     </>;
 }

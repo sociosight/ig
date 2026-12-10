@@ -14,7 +14,7 @@ class TenantProviderConfigUpdate(BaseModel):
     enabled: bool | None = None
     credentials: dict[str, SecretStr] | None = None
     config: dict[str, Any] | None = None
-    model_policies: dict[Literal["image", "video", "audio"], ProviderModelPolicy] | None = None
+    model_policies: dict[Literal["image", "video", "audio", "text"], ProviderModelPolicy] | None = None
 
 
 class TenantProviderConfigResponse(BaseModel):
