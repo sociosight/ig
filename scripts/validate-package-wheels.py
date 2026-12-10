@@ -90,7 +90,8 @@ def verify_package(package: str, directory: Path, env: dict[str, str]) -> None:
 
     if module == "ig_core":
         for name in ("ig_core.media.speech", "ig_core.providers.openai.speech", "ig_core.providers.kling.video",
-                     "ig_core.media.music", "ig_core.providers.google.music"):
+                     "ig_core.media.music", "ig_core.providers.google.music",
+                     "ig_core.text", "ig_core.providers.openai.text"):
             run(python, "-c", CHECK_IMPORT, name, str(ROOT))
     if module == "ig_client":
         with ZipFile(wheel) as archive:

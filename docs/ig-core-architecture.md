@@ -155,3 +155,11 @@ Alibaba Wan and Kling 4.0 own their API payloads, credentials translation, statu
 ### Model selection contracts
 
 `ig_core.media.selection` defines the request policy, candidates, and explainable eligibility results. IG serves tenant-scoped inspection and applies those policies at media Job admission. Accepted model pins and compact audits live in Job input data. Queue and storage package APIs are unaffected. See [Media model selection](media-model-selection.md).
+
+## Structured text generation
+
+Direct Python consumers can call the synchronous structured text contract in
+`ig_core.text` and supply their own Pydantic response model. The OpenAI adapter
+uses the same trusted `ProviderRuntimeConfig` as media adapters, with an explicit
+model and the official OpenAI endpoint. The consumer owns user authorization,
+prompt templates, budgets and persistence. [Contract and acceptance](ig-0026-structured-text.md)

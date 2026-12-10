@@ -1,6 +1,6 @@
 # ig-core
 
-`ig-core` is IG's internal Python package for reusable AI media generation. It
+`ig-core` is IG's internal Python package for reusable AI media and structured text generation. It
 contains media request contracts, technical capabilities, model catalogs, validation,
 OpenAI and Google image adapters, and the Alibaba video adapter. It also provides
 provider operation outcomes, bounded media inspection, deterministic preview
@@ -36,17 +36,18 @@ are persisted. Keep credentials and endpoints in trusted application configurati
 
 From the repository root, build with `uv build --wheel packages/ig-core`.
 Install the resulting wheel into the consumer's environment. The IG backend
-pins `ig-core==0.2.0` to the checkout's package directory in `uv.lock`.
+pins `ig-core==0.8.0` to the checkout's package directory in `uv.lock`.
 Use the [local dependency sync procedure](../../docs/local-development.md#sync-extracted-python-packages)
 after package source changes. The package wheel gate imports the speech interface
-and adapter from site-packages outside the checkout.
+and adapter from site-packages outside the checkout. It also exercises the
+structured text adapter against mocked OpenAI Responses.
 
 ## Runtime dependencies
 
 | Dependency | Purpose |
 | --- | --- |
 | Pydantic | Request and capability contracts |
-| OpenAI SDK | OpenAI image generation and editing transport |
+| OpenAI SDK | OpenAI image generation, editing and structured text transport |
 | Requests | Google image and Alibaba video HTTP transport |
 | Pillow | Bounded image inspection and preview rendering |
 | PyAV | Video inspection and sampled frames for previews |
@@ -89,3 +90,20 @@ uses a paid synchronous request.
 ## Deterministic soundtrack processing
 
 `ig_core.media.soundtrack` exports the v1 `SoundtrackRequest` and `SoundtrackPlan` contracts and `compose_soundtrack`. Pass two authorized, resolved local files and a new MP4 destination path. The function uses the packaged PyAV codecs in an isolated subprocess. It returns measured media properties, preserves a supported H.264 or HEVC picture stream and writes a stereo AAC mix. The host owns Artifact access, staging, persistence and lineage. See [contract and supported bounds](../../docs/ig-0020-soundtrack-composition.md).
+
+## Structured text generation
+
+Import `TextGenerationRequest`, `TextGenerationResult`, `TextGenerationUsage`,
+`TextGenerationProvider`, `TextGenerationError`, and `TextGenerationErrorCode`
+from `ig_core.text`. Construct
+`ig_core.providers.openai.text.OpenAITextGenerationProvider` with a trusted
+`ig_core.providers.runtime.ProviderRuntimeConfig` containing provider
+`"openai"`, an API key, and an explicit Responses model such as
+`gpt-6-luna`. Supply a caller-defined Pydantic v2 model as
+`output_schema`. The synchronous `generate(request)` call returns the
+validated model instance as `result.data` and provider, model, response ID,
+and token usage metadata.
+
+See [IG#0026 structured text](../../docs/ig-0026-structured-text.md) for a
+complete invocation, wheel installation, supported schema subset, execution
+limits, and error handling.
