@@ -192,6 +192,10 @@ def validate_model_capabilities(
     if request.media_type not in technical.output_media:
         raise MediaRequestValidationError("Model does not support requested output media", code="OUTPUT_MEDIA_UNSUPPORTED",
                                           constraint=_limited("media_type", request.media_type, allowed=technical.output_media))
+    if request.references and request.media_type == "image" and (
+        "image" not in technical.input_media or "reference_image_conditioning" not in technical.operations
+    ):
+        raise MediaRequestValidationError("Model does not support reference images", code="INPUT_MEDIA_UNSUPPORTED")
     if operation not in technical.operations:
         raise MediaRequestValidationError("Model does not support the requested operation", code="OPERATION_UNSUPPORTED",
                                           constraint=_limited("operation", operation, allowed=technical.operations))
@@ -255,10 +259,6 @@ def validate_model_capabilities(
         for values, _ in references
     ):
         raise MediaRequestValidationError("Model does not support requested video inputs", code="INPUT_MEDIA_UNSUPPORTED")
-    if request.references and request.media_type == "image" and (
-        "image" not in technical.input_media or "reference_image_conditioning" not in technical.operations
-    ):
-        raise MediaRequestValidationError("Model does not support reference images", code="INPUT_MEDIA_UNSUPPORTED")
     image_reference_count = sum("image" in slot.media_types and values.get("role") != "voice_track"
                                 for values, slot in references)
     if image_reference_count > 1 and "multi_reference_conditioning" not in technical.operations:
