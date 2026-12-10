@@ -12,7 +12,7 @@ from app.media.providers.base import (
     ResolvedImageReference, ResolvedImageRequest,
 )
 from app.media.providers.google.image import (
-    GoogleImageProvider, GoogleImageHTTPError, MAX_ERROR_BYTES, MAX_ERROR_MESSAGE_CHARS,
+    GoogleImageProvider, GoogleImageHTTPError, MAX_ERROR_BYTES, MAX_ERROR_MESSAGE_CHARS, MAX_REFERENCE_BYTES,
 )
 from app.media.providers.openai.image import OpenAIImageProvider
 from app.media.providers.openai.prompts import build_image_prompt as legacy_prompt
@@ -294,11 +294,10 @@ class GoogleAdapterTests(unittest.TestCase):
         with patch("ig_core.providers.google.image.MAX_IMAGE_BYTES", 4):
             with self.assertRaises(ImageProviderError):
                 self.adapter.generate(self.request())
-        with patch("ig_core.providers.google.image.MAX_REFERENCE_BYTES", 4):
-            self.http.reset_mock()
-            with self.assertRaises(ImageProviderConfigurationError):
-                self.adapter.generate(self.request(references=[self.reference()]))
-            self.http.assert_not_called()
+        self.http.reset_mock()
+        with self.assertRaises(ImageProviderConfigurationError):
+            self.adapter.generate(self.request(references=[self.reference(data=b"x" * (MAX_REFERENCE_BYTES + 1))]))
+        self.http.assert_not_called()
 
     def test_thought_images_are_not_used_as_output(self):
         body = response_body()

@@ -729,6 +729,7 @@ textarea {
 
 .reference-section { margin: 1rem 0; border-top: 1px solid #64748b; padding-top: 1rem; }
 .reference-card { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; margin: .65rem 0; }
+.reference-order { display: flex; gap: .3rem; }
 .reference-card label, .artifact-picker label { display: grid; gap: .3rem; }
 .reference-thumbnail { width: 64px; height: 56px; object-fit: contain; border-radius: 6px; background: #e2e8f0; flex-shrink: 0; }
 .reference-fallback { display: inline-grid; place-items: center; color: #475569; font-size: 1.5rem; }

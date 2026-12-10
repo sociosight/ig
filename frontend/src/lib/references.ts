@@ -1,9 +1,25 @@
-import type { Artifact, ReferenceInputSlot } from "../types/media";
+import type { Artifact, ReferenceInputSlot, ReferenceStrength } from "../types/media";
 
-export interface Attachment { source?: "mention"; artifact: Artifact; artifact_id: string; role: string; strength?: "loose" | "normal" | "strong" }
+export interface Attachment { source?: "mention"; artifact: Artifact; artifact_id: string; role: string; strength?: ReferenceStrength }
 export function compatible(artifact: Artifact, slot: ReferenceInputSlot) {
-    return slot.media_types.includes(artifact.media_type) && slot.mime_types.includes(artifact.mime_type ?? "")
+    const { width, height } = artifact.media_properties ?? {};
+    const dimensionsMatch = artifact.media_type !== "image" || width == null || height == null
+        || (width > 0 && height > 0
+            && Math.min(width, height) >= (slot.min_image_edge ?? 0)
+            && Math.max(width, height) <= (slot.max_image_edge ?? Infinity)
+            && width * height <= (slot.max_image_pixels ?? Infinity)
+            && width / height >= (slot.min_image_aspect ?? 0)
+            && width / height <= (slot.max_image_aspect ?? Infinity));
+    return dimensionsMatch && slot.media_types.includes(artifact.media_type) && slot.mime_types.includes(artifact.mime_type ?? "")
         && (artifact.size_bytes === null || (artifact.size_bytes > 0 && artifact.size_bytes <= slot.max_bytes));
+}
+function upperBound(slots: ReferenceInputSlot[], field: "max_total_bytes" | "max_image_edge" | "max_image_pixels") {
+    const limits = slots.flatMap(slot => slot[field] ?? []);
+    return limits.length ? Math.min(...limits) : undefined;
+}
+function referenceBytes(references: Attachment[], slot: ReferenceInputSlot) {
+    return references.filter(ref => slot.roles.includes(ref.role))
+        .reduce((total, ref) => total + (ref.artifact.size_bytes ?? 0), 0);
 }
 // Auto is conservative across every possible model, without predicting routing.
 export function sharedReferenceSlots(groups: ReferenceInputSlot[][]): ReferenceInputSlot[] {
@@ -18,13 +34,16 @@ export function sharedReferenceSlots(groups: ReferenceInputSlot[][]): ReferenceI
         if (!media_types.length || !mime_types.length) return [];
         return [{ ...slot, roles, media_types, mime_types, min_count: Math.max(...others.map(s => s.min_count)),
             max_count: Math.min(...others.map(s => s.max_count)), max_bytes: Math.min(...others.map(s => s.max_bytes)),
+            max_total_bytes: upperBound(others, "max_total_bytes"),
+            max_image_edge: upperBound(others, "max_image_edge"),
+            max_image_pixels: upperBound(others, "max_image_pixels"),
             strengths: slot.strengths.filter(strength => others.every(other => other.strengths.includes(strength))) }];
     });
 }
 export function attachmentError(reference: Attachment, slots: ReferenceInputSlot[]): string | null {
     const slot = slots.find(slot => slot.roles.includes(reference.role));
     if (!slot) return "This role is unavailable for the current selection. Change the role or remove this reference.";
-    if (!compatible(reference.artifact, slot)) return "This artifact’s media, MIME type or size is incompatible. Remove this reference.";
+    if (!compatible(reference.artifact, slot)) return "This artifact’s media, MIME type, dimensions or size is incompatible. Remove this reference.";
     if (reference.strength !== undefined && !slot.strengths.includes(reference.strength)) return "This strength is unavailable. Clear or change it.";
     return null;
 }
@@ -38,13 +57,16 @@ export function referenceErrors(references: Attachment[], slots: ReferenceInputS
     for (const slot of slots) {
         const count = references.filter(ref => slot.roles.includes(ref.role)).length;
         if (count < slot.min_count) errors.push(`${slot.name}: attach at least ${slot.min_count} reference(s).`);
-        if (count > slot.max_count) errors.push(`${slot.name}: at most ${slot.max_count} reference(s). Remove extras.`);
+        if (count > slot.max_count) errors.push(`This selection supports up to ${slot.max_count} references for ${slot.name.replaceAll("_", " ")}. ${count} attached. Remove extras or change models.`);
+        if (slot.max_total_bytes !== undefined && referenceBytes(references, slot) > slot.max_total_bytes)
+            errors.push(`Combined references exceed ${slot.max_total_bytes / 1024 / 1024} MiB. Remove references or change models.`);
     }
     return errors;
 }
 export function canAttach(artifact: Artifact, references: Attachment[], slot: ReferenceInputSlot) {
     return compatible(artifact, slot) && !references.some(ref => ref.artifact_id === artifact.artifact_id)
-        && references.filter(ref => slot.roles.includes(ref.role)).length < slot.max_count;
+        && references.filter(ref => slot.roles.includes(ref.role)).length < slot.max_count
+        && referenceBytes(references, slot) + (artifact.size_bytes ?? 0) <= (slot.max_total_bytes ?? Infinity);
 }
 export function attachArtifact(artifact: Artifact, references: Attachment[], slot: ReferenceInputSlot, role = slot.roles[0]): Attachment[] {
     if (!slot.roles.includes(role) || !canAttach(artifact, references, slot)) throw new Error("This artifact cannot be attached to the selected input.");
@@ -52,14 +74,23 @@ export function attachArtifact(artifact: Artifact, references: Attachment[], slo
         ...(slot.strengths.length ? { strength: slot.strengths.includes("normal") ? "normal" as const : slot.strengths[0] } : {}) }];
 }
 export function removeAttachment(references: Attachment[], id: string) { return references.filter(ref => ref.artifact_id !== id); }
+export function moveAttachment(references: Attachment[], index: number, direction: -1 | 1): Attachment[] {
+    const target = index + direction;
+    if (index < 0 || index >= references.length || target < 0 || target >= references.length) return references;
+    const reordered = [...references];
+    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
+    return reordered;
+}
 export function structuredReferences(references: Attachment[]) {
     return references.map(({ artifact_id, role, strength }) => ({ artifact_id, role, ...(strength !== undefined ? { strength } : {}) }));
 }
 export const UPLOAD_MIMES = ["image/png", "image/jpeg", "image/webp"];
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-export function validateUpload(file: Pick<File, "type" | "size">, slot: ReferenceInputSlot) {
+export function validateUpload(file: Pick<File, "type" | "size">, slot: ReferenceInputSlot, references: Attachment[] = []) {
     if (!UPLOAD_MIMES.includes(file.type) || !slot.mime_types.includes(file.type) || !slot.media_types.includes("image"))
         throw new Error("Choose a supported PNG, JPEG or WebP image for this input.");
     if (!file.size) throw new Error("The file is empty.");
+    if (slot.max_total_bytes !== undefined && referenceBytes(references, slot) + file.size > slot.max_total_bytes)
+        throw new Error(`Combined references would exceed ${slot.max_total_bytes / 1024 / 1024} MiB.`);
     if (file.size > Math.min(MAX_UPLOAD_BYTES, slot.max_bytes)) throw new Error(`The file exceeds the ${Math.min(MAX_UPLOAD_BYTES, slot.max_bytes) / 1024 / 1024} MiB limit.`);
 }

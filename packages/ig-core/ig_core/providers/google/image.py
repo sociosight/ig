@@ -14,6 +14,7 @@ import requests
 
 from ig_core.media.catalog import GenerationControls, IntegerRange, ModelMetadata, ProviderMetadata
 from ig_core.media.constraints import IMAGE_ASPECT_RATIOS
+from ig_core.media.reference_images import MAX_REFERENCE_IMAGE_EDGE, MAX_REFERENCE_IMAGE_PIXELS, validate_image_references
 from ig_core.media.prompts import STYLE_INSTRUCTIONS, build_image_prompt
 from ig_core.providers.base import (
     ImageProviderAdapter, ImageProviderConfigurationError, ImageProviderError,
@@ -27,7 +28,10 @@ API_DEADLINE_SECONDS = 120
 MAX_RESPONSE_BYTES = 24 * 1024 * 1024
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
 MAX_REFERENCE_BYTES = 10 * 1024 * 1024
-SUPPORTED_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+# Base64 expands inline references by about a third. Leave room for JSON and text.
+MAX_TOTAL_REFERENCE_BYTES = 12 * 1024 * 1024
+REFERENCE_MIME_TYPES = ("image/png", "image/jpeg", "image/webp")
+MAX_PROMPT_CHARACTERS = 32000
 MAX_ERROR_BYTES = 16 * 1024
 MAX_ERROR_MESSAGE_CHARS = 256
 
@@ -70,27 +74,47 @@ def _safe_error_message(message: str, *, api_key: str, payload: dict) -> str:
 
 
 
-class GoogleImageProvider(ImageProviderAdapter):
-    logger = logging.getLogger(__name__)
-    DEFAULT_MODEL = "gemini-3.1-flash-lite-image"
-    MODELS = {DEFAULT_MODEL: ModelMetadata(
-        DEFAULT_MODEL, "Gemini 3.1 Flash-Lite Image", GenerationControls(
+def model_metadata(model, display_name, *, max_references, use_cases=()):
+    operations = ("text_to_image", "image_to_image", "reference_image_conditioning")
+    if max_references > 1:
+        operations += ("multi_reference_conditioning",)
+    roles = get_args(ReferenceRole)
+    strengths = get_args(MediaReference.model_fields["strength"].annotation)
+    return ModelMetadata(
+        model, display_name, GenerationControls(
             aspect_ratios=list(IMAGE_ASPECT_RATIOS), resolutions=["1k"],
-            reference_roles=list(get_args(ReferenceRole)), max_references=1,
-            reference_strengths=list(get_args(MediaReference.model_fields["strength"].annotation)),
+            reference_roles=list(roles), max_references=max_references,
+            reference_strengths=list(strengths),
             count=IntegerRange(min=1, max=1), layout_types=["single", "panel_grid"],
             panel_counts=[4], panel_arrangements=list(get_args(GridArrangement)),
             panel_arrangements_selectable_in=["hard"],
             quality_profiles=["draft", "standard", "high"], styles=["auto", *STYLE_INSTRUCTIONS],
         ), technical=TechnicalCapabilities(
             input_media=("text", "image"), output_media=("image",),
-            operations=("text_to_image", "image_to_image", "reference_image_conditioning",),
+            operations=operations,
             execution=ExecutionBehavior(mode="synchronous", polling_required=False),
-            reference_inputs=(ReferenceInputSlot(name="references", media_types=("image",), mime_types=("image/png", "image/jpeg", "image/webp"), roles=get_args(ReferenceRole), max_count=1, max_bytes=10 * 1024 * 1024, strengths=("loose", "normal", "strong")),),
-            reference_mime_types=("image/png", "image/jpeg", "image/webp"),
-            output_mime_types=("image/png", "image/jpeg", "image/webp",),
-        ), use_cases=("thumbnail", "draft", "preview"),
-    )}
+            reference_inputs=(ReferenceInputSlot(
+                name="references", media_types=("image",), mime_types=REFERENCE_MIME_TYPES, roles=roles,
+                max_count=max_references, max_bytes=MAX_REFERENCE_BYTES, max_total_bytes=MAX_TOTAL_REFERENCE_BYTES,
+                max_image_edge=MAX_REFERENCE_IMAGE_EDGE, max_image_pixels=MAX_REFERENCE_IMAGE_PIXELS,
+                strengths=strengths,
+            ),),
+            reference_mime_types=REFERENCE_MIME_TYPES,
+            output_mime_types=REFERENCE_MIME_TYPES,
+            max_prompt_characters=MAX_PROMPT_CHARACTERS,
+        ), use_cases=use_cases,
+    )
+
+
+class GoogleImageProvider(ImageProviderAdapter):
+    logger = logging.getLogger(__name__)
+    DEFAULT_MODEL = "gemini-3.1-flash-lite-image"
+    MODELS = {
+        DEFAULT_MODEL: model_metadata(DEFAULT_MODEL, "Gemini 3.1 Flash-Lite Image",
+                                      max_references=1, use_cases=("thumbnail", "draft", "preview")),
+        "gemini-3.1-flash-image": model_metadata("gemini-3.1-flash-image", "Gemini 3.1 Flash Image",
+                                                 max_references=14),
+    }
     CAPABILITIES = ProviderMetadata("Google Gemini", tuple(MODELS.values()))
 
     def __init__(self, *, api_key: str):
@@ -191,7 +215,7 @@ class GoogleImageProvider(ImageProviderAdapter):
             raise ImageProviderError("Image provider did not return exactly one image")
         image = images[0]
         mime_type, encoded = image.get("mimeType"), image.get("data")
-        if not isinstance(mime_type, str) or mime_type not in SUPPORTED_MIME_TYPES or not isinstance(encoded, str):
+        if not isinstance(mime_type, str) or mime_type not in REFERENCE_MIME_TYPES or not isinstance(encoded, str):
             raise ImageProviderError("Image provider returned unsupported image data")
         if not encoded or len(encoded) > 4 * ((MAX_IMAGE_BYTES + 2) // 3):
             raise ImageProviderError("Image provider returned invalid image data size")
@@ -225,18 +249,16 @@ class GoogleImageProvider(ImageProviderAdapter):
             ))
         ):
             raise ImageProviderConfigurationError("Unsupported image request")
+        validate_image_references(request.references, self.MODELS[model].technical.reference_inputs[0])
         parts = [{"text": build_image_prompt(resolved)}]
         # Quality is semantic only. Every profile uses the same 1K tier.
         if request.quality == "draft":
             parts[0]["text"] += "\nUse a simple, readable draft composition."
         elif request.quality == "high":
             parts[0]["text"] += "\nPrioritize careful composition and visual detail within the same image size."
+        if len(parts[0]["text"]) > MAX_PROMPT_CHARACTERS:
+            raise ImageProviderConfigurationError("Rendered image prompt exceeds model limit")
         for reference in request.references:
-            if (reference.mime_type not in SUPPORTED_MIME_TYPES
-                or not 0 < len(reference.data) <= MAX_REFERENCE_BYTES
-                or reference.role not in controls.reference_roles
-                or reference.strength not in controls.reference_strengths):
-                raise ImageProviderConfigurationError("Unsupported image reference")
             parts.append({"inlineData": {
                 "mimeType": reference.mime_type, "data": base64.b64encode(reference.data).decode("ascii"),
             }})

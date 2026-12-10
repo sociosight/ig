@@ -266,5 +266,7 @@ def validate_reference_shape(references, slots):
                                           code="REFERENCE_SLOT_UNSUPPORTED")
     for slot in slots:
         if not slot.min_count <= counts[slot.name] <= slot.max_count:
-            raise MediaRequestValidationError("Unsupported reference count for input slot", code="REFERENCE_COUNT_UNSUPPORTED")
+            raise MediaRequestValidationError(
+                f"Input {slot.name} supports {slot.min_count}–{slot.max_count} references "
+                f"({counts[slot.name]} supplied)", code="REFERENCE_COUNT_UNSUPPORTED")
     return selected

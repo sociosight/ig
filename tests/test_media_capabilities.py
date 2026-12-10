@@ -125,7 +125,7 @@ class CapabilityDiscoveryTests(MediaJobTestCase):
         self.assertEqual(controls["aspect_ratios"], list(IMAGE_ASPECT_RATIOS))
         self.assertNotIn("9:16", controls["aspect_ratios"])
         self.assertEqual(controls["count"], {"min": 1, "max": 1})
-        self.assertEqual(controls["max_references"], 8)
+        self.assertEqual(controls["max_references"], 16)
         self.assertIn("character", controls["reference_roles"])
         self.assertEqual(controls["reference_strengths"], ["loose", "normal", "strong"])
         self.assertEqual(controls["quality_profiles"], ["draft", "standard", "high"])

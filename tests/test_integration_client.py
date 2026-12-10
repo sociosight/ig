@@ -15,7 +15,7 @@ CLIENT_ROOT = Path(__file__).resolve().parents[1] / "integrations/python"
 sys.path.insert(0, str(CLIENT_ROOT))
 from ig_client import (DelegatedContext, EditorLaunchRequest, IGClient, IGGenerationError,
     IGHTTPError, IGProtocolError, IGTransportError, IGWaitCancelled, IGWaitTimeout,
-    ServiceCredentials, create_service_token)
+    ImageReference, ServiceCredentials, create_service_token)
 from ig_client import contract
 from ig_client.transport import HTTPResponse, RequestsTransport
 
@@ -50,6 +50,16 @@ class ClientTests(unittest.TestCase):
     def token(self, **overrides):
         return create_service_token(service_id="sandcastle", key_id="sandcastle-key-1", private_key=KEY,
             context=CONTEXT, scopes=["media:discover", "jobs:read"], **overrides)
+
+    def test_ordered_image_references_forward_ids_roles_and_strength(self):
+        refs: list[ImageReference] = [
+            {"artifact_id": "vehicle-id", "role": "vehicle", "strength": "strong"},
+            {"artifact_id": "object-id", "role": "object"},
+        ]
+        self.transport.request.return_value = submitted()
+        self.client.submit_generation(CONTEXT, correlation_id="image-refs",
+                                      request={**IMAGE, "references": refs})
+        self.assertEqual(json.loads(self.transport.request.call_args.kwargs["body"])["references"], refs)
 
     def test_wire_constants_match_existing_server_contract(self):
         from app.auth import service_contract

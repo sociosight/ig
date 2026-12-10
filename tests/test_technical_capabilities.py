@@ -37,7 +37,7 @@ class TechnicalContractTests(unittest.TestCase):
         for request in (
             self.request(media_type="video"),
             self.request(output={"aspect_ratio": "9:16"}),
-            self.request(references=[{"artifact_id": str(i)} for i in range(9)]),
+            self.request(references=[{"artifact_id": str(i)} for i in range(self.model.capabilities.max_references + 1)]),
         ):
             with self.subTest(request=request), self.assertRaises(MediaRequestValidationError):
                 validate_model_capabilities(request, self.model)
@@ -100,9 +100,10 @@ class TechnicalDiscoveryTests(discovery.MediaJobTestCase):
 
     def test_invalid_capability_rejected_before_enqueue(self):
         self.configure()
+        max_references = self.provider()["models"][0]["capabilities"]["max_references"]
         response = self.client.post("/v2/media/generations", json={
             "media_type": "image", "intent": {"description": "A castle"},
-            "references": [{"artifact_id": str(i)} for i in range(9)],
+            "references": [{"artifact_id": str(i)} for i in range(max_references + 1)],
         })
         self.assertEqual(response.status_code, 400)
         self.queue.enqueue.assert_not_called()

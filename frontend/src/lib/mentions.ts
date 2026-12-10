@@ -62,8 +62,9 @@ export function insertMention(draft: MentionDraft, trigger: MentionTrigger, arti
         display_label, start: trigger.start, end: trigger.start + token.length }].sort((a, b) => a.start - b.start) };
 }
 export function mentionDetails(mention: ArtifactMention, references: Attachment[]) {
-    const ref = references.find(ref => ref.artifact_id === mention.artifact_id);
-    return { ...mention, role: ref?.role, strength: ref?.strength };
+    const index = references.findIndex(ref => ref.artifact_id === mention.artifact_id);
+    const ref = references[index];
+    return { ...mention, position: ref ? index + 1 : undefined, role: ref?.role, strength: ref?.strength };
 }
 export function mentionErrors(draft: MentionDraft, slots: ReferenceInputSlot[]): string[] {
     let previousEnd = 0;

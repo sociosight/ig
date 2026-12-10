@@ -1,10 +1,14 @@
 # Google Gemini image provider
 
-Provider ID: `google`. Initial model: `gemini-3.1-flash-lite-image` (display name
+Provider ID: `google`. Default image model: `gemini-3.1-flash-lite-image` (display name
 Gemini 3.1 Flash-Lite Image). IG positions it as an economical option for thumbnail,
 draft and preview imagery. The `thumbnail` use-case tag participates in generic
 [purpose routing](../media-routing.md). Draft/preview remain descriptive tags;
 ranking, cost estimation and post-failure fallback are not implemented.
+`gemini-3.1-flash-image` is also registered for multi-reference generation.
+Select it explicitly in Hard mode or through a locked model policy. Tenants
+with a restricted list can enable it under the existing Google image settings.
+[Reference contract and model limits](../ig-0024a-image-references.md)
 
 ## Tenant configuration
 
@@ -63,17 +67,18 @@ decrypts credentials nor contacts Google and does not guarantee runtime model ac
 The model supports easy/medium/hard; explicit provider/model selection remains
 hard-only. IG persists the selected provider/model before enqueue.
 
-Initial supported controls:
+Supported controls:
 
 - Text-to-image, one output, `strategy: single`.
 - Common IG image ratios: `2:3`, `4:5`, `1:1`, `16:9`. Other image ratios remain rejected.
 - Existing semantic styles: auto, photoreal, anime, 3d, painterly, illustration,
   comic and cinematic. Auto adds no style instruction.
 - Single canvas or one four-panel image using existing generic panel semantics.
-- Zero or one resolved image reference, PNG/JPEG/WebP, at most 10 MiB. Every IG
-  reference role/strength is expressed semantically in the prompt, not through
-  provider-native role enforcement. Normal tenant/user Artifact access checks
-  run before reading bytes. No private Blob URLs are sent to Google.
+- Flash-Lite accepts zero or one reference. Flash Image accepts zero to 14
+  ordered references. PNG, JPEG and WebP are supported up to 10 MiB per image
+  and 12 MiB combined. Every role and strength is expressed through prompt
+  guidance. IG checks tenant and user access before reading private Artifact bytes
+  and sends those bytes inline.
 - Fixed 1K output tier (`1k` in discovery). Draft asks for a simpler composition,
   standard adds no quality instruction, and high asks for greater care/detail.
   They do not select different resolutions, pricing tiers or thinking settings.
@@ -81,7 +86,7 @@ Initial supported controls:
 
 ## Adapter boundary and failure behavior
 
-Only `app/media/providers/google/image.py` owns endpoint/authentication, JSON
+`packages/ig-core/ig_core/providers/google/image.py` owns endpoint/authentication, JSON
 translation, inline reference encoding, response candidate/part parsing, MIME
 decoding and provider metadata sanitization. It uses the existing `requests`
 dependency and the documented synchronous `generateContent` API. Google now also
@@ -102,9 +107,8 @@ persisted through existing image Artifact storage with a MIME-matching extension
 These are bounded buffered reads, not streaming-to-storage. Image generation keeps
 the existing synchronous worker/crash semantics; a timeout can remain ambiguous
 after a billable provider submission. The existing synchronous image path can
-also hold its read transaction across the provider call. Reference lookup errors
-occur before its image-failure projection handler, so a failed Job can leave its
-ImageRequest showing generating. This task does not redesign those existing paths.
+also hold its read transaction across the provider call. A worker-side reference
+failure marks both the Job and its legacy ImageRequest projection as failed.
 
 ## Manual smoke test — billable, not run automatically
 

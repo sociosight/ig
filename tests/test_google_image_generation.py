@@ -1,5 +1,6 @@
 """Google integration through the existing API, worker, image and Artifact path."""
 import base64
+from hashlib import sha256
 import json
 import os
 from types import SimpleNamespace
@@ -10,11 +11,13 @@ from cryptography.fernet import Fernet
 from sqlalchemy import func, select
 
 from app.artifacts.service import create_artifact
+from app.artifacts.lineage import inputs_for
 from app.db.models import Artifact, Execution, ImageRequest, Job, TenantProviderConfig
 from app.jobs.worker import execute_job
 from app.media.providers.base import ImageProviderError
+from ig_core.media.validation import MediaRequestValidationError
 from app.tenancy.provider_configs import set_provider_config
-from tests.google_support import GoogleResponse, JPEG, MODEL, PNG, TEST_CREDENTIAL, WEBP, response_body
+from tests.google_support import FLASH, GoogleResponse, JPEG, MODEL, PNG, TEST_CREDENTIAL, WEBP, response_body, scene_references
 
 
 class GoogleImageGenerationTests(MediaJobTestCase):
@@ -64,11 +67,13 @@ class GoogleImageGenerationTests(MediaJobTestCase):
         provider = next(p for p in media["providers"] if p["id"] == "google")
         return media, provider
 
-    def reference(self, *, tenant="tenant-one", user="user-one", media_type="image", mime_type="image/png"):
+    def reference(self, *, tenant="tenant-one", user="user-one", media_type="image", mime_type="image/png",
+                  storage_uri="vercel-blob:///private-reference", size_bytes=len(PNG), media_properties=None):
         with self.sessions() as db:
             artifact = create_artifact(
                 db, tenant_id=tenant, user_id=user, media_type=media_type, mime_type=mime_type,
-                storage_uri="vercel-blob:///private-reference", filename="private-reference.png", size_bytes=len(PNG),
+                storage_uri=storage_uri, filename="private-reference.png", size_bytes=size_bytes,
+                media_properties=media_properties,
             )
             db.commit()
             return artifact.artifact_id
@@ -159,6 +164,59 @@ class GoogleImageGenerationTests(MediaJobTestCase):
         self.store.iter_bytes.assert_called_once_with("vercel-blob:///private-reference")
         with self.sessions() as db:
             self.assertEqual(db.scalar(select(func.count()).select_from(Artifact)), 2)  # Reference + output.
+
+    def test_six_ordered_references_keep_artifact_ids_roles_strength_and_checksums(self):
+        references = scene_references(6)[::-1]
+        ids, private_bytes = [], {}
+        for ref in references:
+            uri = f"vercel-blob:///{ref.artifact_id}"
+            private_bytes[uri] = ref.data
+            ids.append(self.reference(storage_uri=uri, size_bytes=len(ref.data),
+                media_properties={"sha256": sha256(ref.data).hexdigest(), "width": 16, "height": 16}))
+        self.store.iter_bytes.side_effect = lambda uri: [private_bytes[uri]]
+        fields = [{"artifact_id": identity, "role": ref.role, "strength": ref.strength}
+                  for identity, ref in zip(ids, references)]
+        job_id = self.execute(self.submit(advanced={"provider": "google", "model": FLASH}, references=fields))
+        parts = self.http.call_args.kwargs["json"]["contents"][0]["parts"]
+        self.assertEqual([base64.b64decode(part["inlineData"]["data"]) for part in parts[1:]],
+                         [ref.data for ref in references])
+        self.assertNotIn("vercel-blob", json.dumps(parts))
+        with self.sessions() as db:
+            self.assertEqual(db.scalar(select(Job).where(Job.job_id == job_id)).input_json["references"], fields)
+            artifact = db.get(Artifact, db.scalar(select(ImageRequest)).artifact_id)
+            self.assertEqual(inputs_for(db, artifact), [
+                {**ref, "position": index, "relation": "reference"} for index, ref in enumerate(fields)])
+            self.assertEqual([db.get(Artifact, identity).sha256 for identity in ids],
+                             [sha256(ref.data).hexdigest() for ref in references])
+
+    def test_known_aggregate_size_rejected_before_queue(self):
+        ids = [self.reference(size_bytes=7 * 1024 * 1024) for _ in range(2)]
+        response = self.submit(advanced={"provider": "google", "model": FLASH},
+                               references=[{"artifact_id": identity, "role": "object"} for identity in ids])
+        self.assertEqual(response.status_code, 400, response.text)
+        self.queue.enqueue.assert_not_called()
+        self.store.iter_bytes.assert_not_called()
+        self.http.assert_not_called()
+
+    def test_worker_stops_over_budget_when_stored_sizes_understate_actual_bytes(self):
+        ids = [self.reference() for _ in range(2)]
+        read_chunks = []
+
+        def chunks(_uri):
+            for _ in range(7):
+                read_chunks.append(1)
+                yield b"x" * (1024 * 1024)
+
+        self.store.iter_bytes.side_effect = chunks
+        response = self.submit(advanced={"provider": "google", "model": FLASH},
+                               references=[{"artifact_id": identity} for identity in ids])
+        with self.assertRaisesRegex(MediaRequestValidationError, "combined size"):
+            self.execute(response)
+        self.assertEqual(len(read_chunks), 13)
+        self.http.assert_not_called()
+        with self.sessions() as db:
+            self.assertEqual(db.scalar(select(Job)).status, "failed")
+            self.assertEqual(db.scalar(select(ImageRequest)).status, "failed")
 
     def test_other_user_reference_rejected_before_bytes_or_http(self):
         artifact_id = self.reference(user="user-two")

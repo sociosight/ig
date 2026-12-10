@@ -20,7 +20,7 @@ from app.jobs.worker import execute_job
 IDS = tuple(OPENAI_IMAGE_MODELS)
 ALTERNATE = "gpt-image-2.5-flare"
 LAST = "gpt-image-2.6-sunburst"
-PNG = b"\x89PNG\r\n\x1a\n" + b"mock-image"
+from tests.google_support import PNG
 
 
 class CatalogTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(definition.metadata.id, identity)
             self.assertEqual(definition.metadata.technical.output_mime_types, ("image/png",))
             self.assertEqual(definition.metadata.technical.max_prompt_characters, 32000)
-            self.assertEqual(definition.metadata.technical.reference_inputs[0].max_count, 8)
+            self.assertEqual(definition.metadata.technical.reference_inputs[0].max_count, 16)
             self.assertEqual(definition.output_format, "png")
         self.assertTrue(OPENAI_IMAGE_MODELS[DEFAULT_OPENAI_MODEL].metadata.lifecycle.deprecated)
         self.assertIsNone(OPENAI_IMAGE_MODELS[DEFAULT_OPENAI_MODEL].metadata.lifecycle.sunset_at)
@@ -57,7 +57,7 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(wire["background"], "transparent")
             self.assertTrue(wire["image"][0].closed)
             with self.assertRaises(ImageProviderConfigurationError):
-                adapter.generate(replace(request, references=[reference] * 9))
+                adapter.generate(replace(request, references=[reference] * (definition.metadata.capabilities.max_references + 1)))
             with self.assertRaises(ImageProviderConfigurationError):
                 resolve_openai_size("9:16", identity)
             with self.assertRaises(ImageProviderConfigurationError):

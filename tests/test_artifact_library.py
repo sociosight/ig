@@ -5,7 +5,7 @@ from io import BytesIO, StringIO
 import json
 import importlib.util
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import NonCallableMock, patch
 
 from PIL import Image
 from sqlalchemy import select, text
@@ -212,6 +212,35 @@ class ArtifactLibraryTests(contracts.ImageExecutionTestCase):
             with self.assertRaises(MediaRequestValidationError):
                 resolve_references(db, [{"artifact_id": identity, "role": "style"}], slots=(slot,),
                     tenant_id="tenant-one", user_id="user-one", store=self.storage, read_bytes=True)
+
+    def test_buffered_store_checks_actual_size_before_loading_image_bytes(self):
+        from ig_storage import StorageRouter
+        from ig_storage.backends.vercel_blob import VercelBlobStore
+        from ig_storage.result import ObjectStat
+
+        identity = self.artifact()
+        row_uri = "vercel-blob:///private-reference.png"
+        backend = NonCallableMock(spec=VercelBlobStore)
+        backend.capabilities = VercelBlobStore.capabilities
+        router = StorageRouter({"vercel-blob": backend}, write_store=backend)
+        slot = ReferenceInputSlot(name="refs", roles=("style",), media_types=("image",),
+                                  mime_types=("image/png",), max_count=2, max_bytes=200, max_total_bytes=210)
+        with self.sessions() as db:
+            row = db.get(Artifact, identity)
+            row.storage_uri = row_uri
+            row.size_bytes = 1
+            db.commit()
+            backend.stat.return_value = ObjectStat(size_bytes=201, content_type="image/png")
+            with self.assertRaisesRegex(MediaRequestValidationError, "exceeds supported size"):
+                resolve_references(db, [{"artifact_id": identity, "role": "style"}], slots=(slot,),
+                                   tenant_id="tenant-one", user_id="user-one", store=router, read_bytes=True)
+            backend.iter_bytes.assert_not_called()
+            backend.stat.return_value = ObjectStat(size_bytes=110, content_type="image/png")
+            backend.iter_bytes.return_value = [b"x" * 110]
+            with self.assertRaisesRegex(MediaRequestValidationError, "combined size"):
+                resolve_references(db, [{"artifact_id": identity, "role": "style"}] * 2, slots=(slot,),
+                                   tenant_id="tenant-one", user_id="user-one", store=router, read_bytes=True)
+            backend.iter_bytes.assert_called_once_with(row_uri, chunk_size=64 * 1024)
 
     def test_cross_owner_reference_rejected_before_job(self):
         identity = self.artifact(user="user-two")

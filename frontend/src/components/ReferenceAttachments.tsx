@@ -3,7 +3,7 @@ import { useArtifactAsset } from "../hooks/useArtifactAsset";
 import { isEditorRequest } from "../api/editorContext";
 import { listArtifactPage, uploadArtifact, artifactPreviewUrl } from "../api/artifacts";
 import { safeMessage } from "../api/client";
-import { attachArtifact, attachmentError, canAttach, removeAttachment, validateUpload, UPLOAD_MIMES, type Attachment } from "../lib/references";
+import { attachArtifact, attachmentError, canAttach, moveAttachment, removeAttachment, validateUpload, UPLOAD_MIMES, type Attachment } from "../lib/references";
 import type { Artifact, ArtifactPage, ArtifactProvenance, ReferenceInputSlot } from "../types/media";
 
 export function ReferenceThumbnail({ artifact }: { artifact: Artifact }) {
@@ -17,25 +17,34 @@ export function ReferenceThumbnail({ artifact }: { artifact: Artifact }) {
 interface Props { references: Attachment[]; slots: ReferenceInputSlot[]; onChange: (references: Attachment[]) => void; allowUpload?: boolean }
 export function ReferenceAttachments({ references, slots, onChange, allowUpload = true }: Props) {
     const [open, setOpen] = useState(false);
+    const roles = slots.flatMap(slot => slot.roles);
     return <section className="reference-section" aria-label="Generation references">
         <div className="section-heading"><strong>References</strong><button type="button" className="secondary-button"
             disabled={!slots.length || !slots.some(slot => references.filter(ref => slot.roles.includes(ref.role)).length < slot.max_count)}
             onClick={event => { event.currentTarget.focus(); setOpen(true); }}>Add reference</button></div>
+        <p className="lab-help" role="status">{slots.length === 1
+            ? `${references.length} of ${slots[0].max_count} references attached`
+            : `${references.length} references attached`}
+            {slots.length === 1 && slots[0].max_total_bytes !== undefined
+                && ` · up to ${slots[0].max_total_bytes / 1024 / 1024} MiB combined`}
+        </p>
+        {slots.length > 1 && <p className="lab-help">{slots.map(slot =>
+            `${slot.name.replaceAll("_", " ")} ${references.filter(ref => slot.roles.includes(ref.role)).length}/${slot.max_count}`).join(" · ")}</p>}
         {!slots.length && <p className="lab-help">References are unavailable for this selection. Choose a model with reference inputs in Hard mode.</p>}
         {references.length === 0 && slots.length > 0 && <p className="lab-help">Select a previous artifact or upload an image.</p>}
-        {references.map(ref => {
+        {references.map((ref, index) => {
             const slot = slots.find(slot => slot.roles.includes(ref.role));
-            const roles = slots.flatMap(slot => slot.roles);
+            const name = ref.artifact.filename || ref.artifact_id;
             const error = attachmentError(ref, slots);
             return <div className="reference-card" key={ref.artifact_id}>
                 <ReferenceThumbnail key={ref.artifact_id} artifact={ref.artifact} />
-                <span className="reference-name">{ref.artifact.filename || ref.artifact_id}</span>
+                <span className="reference-name">{index + 1}. {name}</span>
                 <label>Role<select value={ref.role} onChange={event => onChange(references.map(item => item.artifact_id === ref.artifact_id
                     ? { ...item, role: event.target.value } : item))}>
                     {!roles.includes(ref.role) && <option value={ref.role}>{ref.role} · unavailable</option>}
                     {roles.map(role => <option key={role} value={role}>{role.replaceAll("_", " ")}</option>)}
                 </select></label>
-                {!!slot?.strengths.length && <label>Strength<select value={ref.strength ?? ""}
+                {!!slot?.strengths.length && <label>Prompt strength<select value={ref.strength ?? ""}
                     onChange={event => onChange(references.map(item => item.artifact_id === ref.artifact_id
                         ? { ...item, strength: (event.target.value || undefined) as Attachment["strength"] } : item))}>
                     <option value="">Default</option>
@@ -44,7 +53,13 @@ export function ReferenceAttachments({ references, slots, onChange, allowUpload 
                 </select></label>}
                 {ref.strength && !slot?.strengths.length && <button type="button" onClick={() => onChange(references.map(item =>
                     item.artifact_id === ref.artifact_id ? { ...item, strength: undefined } : item))}>Clear unsupported strength</button>}
-                <button type="button" className="secondary-button" aria-label={`Remove ${ref.artifact.filename || ref.artifact_id}`}
+                <div className="reference-order">
+                    <button type="button" className="secondary-button" aria-label={`Move reference ${index + 1} up`}
+                        disabled={index === 0} onClick={() => onChange(moveAttachment(references, index, -1))}>↑</button>
+                    <button type="button" className="secondary-button" aria-label={`Move reference ${index + 1} down`}
+                        disabled={index === references.length - 1} onClick={() => onChange(moveAttachment(references, index, 1))}>↓</button>
+                </div>
+                <button type="button" className="secondary-button" aria-label={`Remove ${name}`}
                     onClick={() => onChange(removeAttachment(references, ref.artifact_id))}>Remove</button>
                 {error && <p className="error reference-error" role="alert">{error}</p>}
             </div>;
@@ -108,7 +123,7 @@ export function ArtifactPicker({ slots, references, onAttach, onClose, allowUplo
     async function upload(file?: File) {
         if (!file || !slot || uploadingRef.current) return;
         setError(null);
-        try { validateUpload(file, slot); }
+        try { validateUpload(file, slot, references); }
         catch (error) { setError(safeMessage(error instanceof Error ? error.message : null)); return; }
         const controller = new AbortController(); active.current = controller; uploadingRef.current = true; setUploading(true);
         try {

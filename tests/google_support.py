@@ -1,12 +1,40 @@
 """Synthetic Google HTTP fixtures; no credentials or external calls."""
 import base64
 import json
+from io import BytesIO
 
-PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6kUAAAAAASUVORK5CYII=")
-JPEG = b"\xff\xd8\xff" + b"synthetic-jpeg"
-WEBP = b"RIFF\x10\x00\x00\x00WEBP" + b"synthetic-webp"
+from PIL import Image
+
+from ig_core.providers.base import ResolvedImageReference
+
+def image_bytes(color=(12, 23, 34), *, format="PNG", size=(16, 16)):
+    with BytesIO() as out:
+        Image.new("RGB", size, color).save(out, format=format)
+        return out.getvalue()
+
+
+PNG = image_bytes()
+JPEG = image_bytes(format="JPEG")
+WEBP = image_bytes(format="WEBP")
 TEST_CREDENTIAL = "test-only-not-a-google-key"
 MODEL = "gemini-3.1-flash-lite-image"
+
+FLASH = "gemini-3.1-flash-image"
+SCENE = (
+    ("character", "character's identity"),
+    ("outfit", "clothing design"),
+    ("environment", "location characteristics"),
+    ("object", "object's recognizable shape"),
+    ("vehicle", "vehicle's silhouette"),
+    ("style", "visual style"),
+)
+
+
+def scene_references(count):
+    return [ResolvedImageReference(
+        f"artifact-{index}", SCENE[index % len(SCENE)][0], "strong", "image/png",
+        f"scene-{index}.png", image_bytes((index, 23, 34)),
+    ) for index in range(count)]
 
 
 def response_body(*, data=PNG, mime_type="image/png"):

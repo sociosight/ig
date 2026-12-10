@@ -58,7 +58,7 @@ test("model changes retain attachments and flag unsupported roles, strengths, by
     assert.match(refs.referenceErrors(state, [videoSlot])[0], /role/);
     assert.match(refs.referenceErrors(state, [{ ...imageSlot, strengths: [] }])[0], /strength/);
     assert.match(refs.referenceErrors(state, [{ ...imageSlot, max_bytes: 1 }])[0], /incompatible/);
-    assert.ok(refs.referenceErrors([...state, { ...state[0], artifact_id: "b" }], [{ ...imageSlot, max_count: 1 }]).some(error => /at most/.test(error)));
+    assert.ok(refs.referenceErrors([...state, { ...state[0], artifact_id: "b" }], [{ ...imageSlot, max_count: 1 }]).some(error => /up to 1.*2 attached/.test(error)));
     assert.match(refs.referenceErrors([], [{ ...imageSlot, min_count: 1 }])[0], /at least/);
 });
 test("Auto conservatively intersects reference capabilities and disables unknown contracts", () => {
@@ -106,4 +106,19 @@ test("both generation paths send structured IDs independent of prompt and displa
         assert.equal(request.intent.description, form.prompt); assert.doesNotMatch(request.intent.description, /stable-id/);
         assert.throws(() => buildMediaRequest(caps, { ...form, references: [{ ...references[0], role: "invalid" }] }), /role/);
     }
+});
+
+test("combined bytes and image dimensions follow model slots", () => {
+    const slot = { ...imageSlot, max_total_bytes: 120, max_image_edge: 64, max_image_pixels: 2000 };
+    const state = refs.attachArtifact(artifact("first"), [], slot);
+    const atLimit = artifact("second", { size_bytes: 20, media_properties: { width: 40, height: 50 } });
+    assert.equal(refs.canAttach(atLimit, state, slot), true);
+    assert.equal(refs.canAttach({ ...atLimit, size_bytes: 21 }, state, slot), false);
+    assert.equal(refs.canAttach({ ...atLimit, media_properties: { width: 40, height: 51 } }, state, slot), false);
+    assert.equal(refs.canAttach({ ...atLimit, media_properties: { width: 65, height: 20 } }, state, slot), false);
+    const both = refs.attachArtifact(atLimit, state, slot);
+    const stricter = { ...slot, max_total_bytes: 119 };
+    assert.equal(refs.sharedReferenceSlots([[slot], [stricter]])[0].max_total_bytes, 119);
+    assert.match(refs.referenceErrors(both, [stricter])[0], /Combined references/);
+    assert.throws(() => refs.validateUpload({ type: "image/png", size: 21 }, slot, state), /Combined references/);
 });

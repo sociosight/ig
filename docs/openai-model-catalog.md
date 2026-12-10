@@ -84,9 +84,10 @@ not imply blanket support for all upstream features.
 - **Q:** `draft → low`, `standard → medium`, `high → high`. Native xhigh/max/auto
   are recorded in the private model definition where supported, but not exposed
   as new IG normalized profiles. No quality coercion is introduced.
-- **R:** zero to eight source images, at most 32 MiB each, PNG/JPEG/JPG/WebP,
-  using existing semantic roles and loose/normal/strong reference intent. The
-  provider's larger limit of 16 is not advertised as IG support.
+- **R** covers zero to 16 ordered source images in PNG, JPEG, JPG or WebP.
+  IG caps each image and the combined request at 32 MiB of source bytes.
+  IG expresses semantic roles and strength through numbered prompt instructions.
+  [Reference contract and limits](ig-0024a-image-references.md)
 - All five use the synchronous adapter, text-to-image and reference-conditioned
   editing, one result, existing single/four-panel layouts/styles, and a 32,000
   character prompt limit. Raw intent length is checked before admission; the

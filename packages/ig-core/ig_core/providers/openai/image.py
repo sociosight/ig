@@ -4,6 +4,7 @@ from io import BytesIO
 
 from openai import OpenAI
 from ig_core.media.catalog import ProviderMetadata
+from ig_core.media.reference_images import validate_image_references
 
 from ig_core.providers.base import (
     ImageProviderAdapter,
@@ -216,11 +217,7 @@ class OpenAIImageProvider(
                 or request.arrangement not in controls.panel_arrangements))
             or len(request.references) > controls.max_references):
             raise ImageProviderConfigurationError("Unsupported OpenAI image request")
-        for reference in request.references:
-            slot = definition.metadata.technical.reference_inputs[0]
-            if (reference.mime_type not in slot.mime_types or not 0 < len(reference.data) <= slot.max_bytes
-                or reference.role not in slot.roles or reference.strength not in slot.strengths):
-                raise ImageProviderConfigurationError("Unsupported OpenAI reference input")
+        validate_image_references(request.references, definition.metadata.technical.reference_inputs[0])
         parameters = request_parameters(model, request.parameters)
         (
             aspect_ratio,

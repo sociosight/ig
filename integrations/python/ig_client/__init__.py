@@ -4,9 +4,9 @@ from .client import IGClient
 from .errors import (IGError, IGGenerationError, IGHTTPError, IGProtocolError,
                      IGTransportError, IGWaitCancelled, IGWaitTimeout)
 from .models import (Artifact, Capabilities, EditorLaunchRequest, EditorSession, Execution, Job,
-                     MediaResult, Reference, Submission)
+                     ImageReference, ImageReferenceRole, MediaResult, Reference, ReferenceStrength, Submission)
 
 __all__ = ["IGClient", "DelegatedContext", "ServiceCredentials", "create_service_token",
            "IGError", "IGGenerationError", "IGHTTPError", "IGProtocolError", "IGTransportError",
            "IGWaitCancelled", "IGWaitTimeout", "Artifact", "Capabilities", "EditorLaunchRequest",
-           "EditorSession", "Execution", "Job", "MediaResult", "Reference", "Submission"]
+           "EditorSession", "Execution", "ImageReference", "ImageReferenceRole", "Job", "MediaResult", "Reference", "ReferenceStrength", "Submission"]

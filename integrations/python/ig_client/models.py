@@ -2,6 +2,10 @@
 from dataclasses import dataclass, field
 from typing import Any, Literal, NotRequired, TypedDict
 
+ImageReferenceRole = Literal["character", "outfit", "style", "pose", "composition",
+                             "environment", "object", "vehicle", "previous_output"]
+ReferenceStrength = Literal["loose", "normal", "strong"]
+
 JobState = Literal["queued", "running", "waiting", "polling", "cancel_requested",
                    "canceled", "completed", "failed"]
 
@@ -10,6 +14,12 @@ class Reference(TypedDict, total=False):
     artifact_id: str
     role: str
     strength: str
+
+
+class ImageReference(TypedDict):
+    artifact_id: str
+    role: NotRequired[ImageReferenceRole]
+    strength: NotRequired[ReferenceStrength]
 
 
 class ReferenceSlot(TypedDict):
@@ -21,6 +31,12 @@ class ReferenceSlot(TypedDict):
     max_count: int
     max_bytes: int
     strengths: list[str]
+    max_total_bytes: NotRequired[int]
+    min_image_edge: NotRequired[int]
+    max_image_edge: NotRequired[int]
+    max_image_pixels: NotRequired[int]
+    min_image_aspect: NotRequired[float]
+    max_image_aspect: NotRequired[float]
     exclusive_group: NotRequired[str]
     prompt_label: NotRequired[str]
 

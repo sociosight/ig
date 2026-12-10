@@ -60,6 +60,8 @@ ReferenceRole = Literal[
     "pose",
     "composition",
     "environment",
+    "object",
+    "vehicle",
     "previous_output",
 ]
 

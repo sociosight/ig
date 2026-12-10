@@ -14,11 +14,11 @@ import React from 'react';
 import '/src/index.css';
 import { createRoot } from 'react-dom/client';
 import { GenerationLab } from '/src/components/GenerationLab.tsx';
-const slot = { name:'references', media_types:['image'], mime_types:['image/png','image/jpeg','image/webp'], roles:['character','style'], min_count:0, max_count:2, max_bytes:10485760, strengths:['loose','normal','strong'] };
+const slot = { name:'references', media_types:['image'], mime_types:['image/png','image/jpeg','image/webp'], roles:['character','style','object','vehicle'], min_count:0, max_count:2, max_bytes:10485760, strengths:['loose','normal','strong'] };
 const controls = { text_to_media:true, reference_roles:slot.roles, max_references:2, aspect_ratios:['1:1'], resolutions:[], duration_seconds:null, audio:false, count:{min:1,max:1}, layout_types:['single'], quality_profiles:[], styles:[] };
 const technical = { version:1, input_media:['text','image'], output_media:['image'], operations:['text_to_image','reference_image_conditioning'], reference_inputs:[slot], reference_mime_types:slot.mime_types, output_mime_types:['image/png'], execution:{mode:'synchronous',polling_required:false,provider_cancellation_supported:false} };
 const model = (id, input) => ({id,display_name:id,available:true,usable:true,supported_interface_levels:['easy','medium','hard'],selectable_in:['hard'],capabilities:controls,technical:{...technical,reference_inputs:[input]}});
-const caps = {schema_version:1,interface_levels:Object.fromEntries(['easy','medium','hard'].map(mode=>[mode,{explicit_provider_selection:mode==='hard',explicit_model_selection:mode==='hard'}])),media_types:[{id:'image',available:true,purposes:[],providers:[{id:'test',display_name:'Test',available:true,configured:true,enabled:true,default_model:'image-model',default_model_available:true,models:[model('image-model',slot)]}]},{id:'video',available:true,purposes:[],providers:[{id:'motion',display_name:'Motion',available:true,default_model:'video-model',default_model_available:true,models:[model('video-model',{...slot,name:'first_frame',roles:['first_frame'],max_count:1,strengths:[]})]}]}]};
+const caps = {schema_version:1,interface_levels:Object.fromEntries(['easy','medium','hard'].map(mode=>[mode,{explicit_provider_selection:mode==='hard',explicit_model_selection:mode==='hard'}])),media_types:[{id:'image',available:true,purposes:[],providers:[{id:'test',display_name:'Test',available:true,configured:true,enabled:true,default_model:'image-model',default_model_available:true,models:[model('image-model',slot),{...model('one-reference',{...slot,max_count:1}),supported_interface_levels:['hard']}]}]},{id:'video',available:true,purposes:[],providers:[{id:'motion',display_name:'Motion',available:true,default_model:'video-model',default_model_available:true,models:[model('video-model',{...slot,name:'first_frame',roles:['first_frame'],max_count:1,strengths:[]})]}]}]};
 const artifact = (id, mime='image/png') => ({artifact_id:id,filename:id+'.png',media_type:'image',mime_type:mime,size_bytes:10,metadata:{},preview:{status:id==='second'?'failed':'missing',url:'/v2/artifacts/'+id+'/preview'}});
 window.apiCalls=[]; window.payloads=[];
 window.fetch=async (url,options={})=> { window.apiCalls.push(String(url)); let body;
@@ -199,4 +199,52 @@ test("browser @mentions: autocomplete, explicit role, keyboard, reuse, deletion,
     assert.ok(mediaRequests.some(url=>url.includes('/preview')));
     assert.equal(mediaRequests.some(url=>url.includes('/content')),false);
     assert.equal(await evaluate(`document.querySelectorAll('video').length`),0);
+}));
+
+test("browser model switching preserves order and ID-backed mentions", {skip:!browser || typeof WebSocket!=="function",timeout:45000}, async t => withLab(t, async ({evaluate, wait, click, change, call, mediaRequests}) => {
+    await click('Hard');
+    await change('.provider-controls select','test');
+    await wait(`document.querySelectorAll('.provider-controls select').length===2`);
+    await change('.provider-controls label:nth-child(2) select','image-model');
+    await click('Add reference');
+    await wait(`!!document.querySelector('.artifact-picker-item')`);
+    await evaluate(`document.querySelector('.artifact-picker-item').click()`);
+    await wait(`!document.querySelector('dialog')`);
+    await change('.reference-card select','object');
+    await click('Add reference');
+    await wait(`!!document.querySelector('.artifact-picker-item')`);
+    await click('Load more');
+    await wait(`document.querySelectorAll('.artifact-picker-item').length===3`);
+    await evaluate(`document.querySelectorAll('.artifact-picker-item')[2].click()`);
+    await wait(`document.querySelectorAll('.reference-card').length===2`);
+    await change('.reference-card + .reference-card select','vehicle');
+
+    await evaluate(`document.querySelector('textarea').focus()`);
+    await change('textarea','Use @fi');
+    await wait(`!!document.querySelector('[role=option]:not(:disabled)')`);
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await wait(`document.querySelector('.prompt-mention')?.textContent.includes('Reference 1')`);
+
+    await evaluate(`document.querySelector('[aria-label="Move reference 2 up"]').click()`);
+    await wait(`document.querySelector('.prompt-mention')?.textContent.includes('Reference 2')`);
+    await change('.provider-controls label:nth-child(2) select','one-reference');
+    await wait(`document.querySelector('.generate-button').disabled && document.querySelector('[role=alert]')?.textContent.includes('2 attached')`);
+    assert.equal(await evaluate(`document.querySelectorAll('.reference-card').length`),2);
+    assert.equal(await evaluate(`document.querySelector('.reference-section [role=status]').textContent.includes('2 of 1')`),true);
+
+    await change('.provider-controls label:nth-child(2) select','image-model');
+    await wait(`!document.querySelector('.generate-button').disabled`);
+    await evaluate(`document.querySelector('.generate-button').click()`);
+    await wait(`window.payloads.length===1`);
+    assert.deepEqual(await evaluate('window.payloads[0].references'),[
+        {artifact_id:'second',role:'vehicle',strength:'normal'},
+        {artifact_id:'first',role:'object',strength:'normal'},
+    ]);
+    assert.equal(await evaluate('window.payloads[0].intent.description'),'Use reference image 2');
+    await evaluate(`document.querySelector('[aria-label="Remove second.png"]').click()`);
+    await wait(`document.querySelector('.prompt-mention')?.textContent.includes('Reference 1')`);
+    await evaluate(`document.querySelector('[aria-label="Remove first.png"]').click()`);
+    await wait(`document.querySelectorAll('.prompt-mention').length===0`);
+    assert.equal(mediaRequests.some(url=>url.includes('/content')),false);
 }));

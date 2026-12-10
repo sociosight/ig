@@ -3,9 +3,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ig_core.media.schemas import ReferenceRole
+
 MediaKind = Literal["text", "image", "video", "audio"]
-InputRole = Literal["reference", "character", "outfit", "style", "pose", "composition",
-                    "environment", "previous_output", "first_frame", "last_frame", "voice_track"]
+InputRole = Literal[ReferenceRole, "reference", "first_frame", "last_frame", "voice_track"]
 GenerationOperation = Literal[
     "text_to_image", "image_to_image", "reference_image_conditioning",
     "multi_reference_conditioning", "text_to_video", "image_to_video",
@@ -36,8 +37,10 @@ class ReferenceInputSlot(BaseModel):
     min_count: int = Field(default=0, ge=0)
     max_count: int = Field(ge=1)
     max_bytes: int = Field(gt=0)
+    max_total_bytes: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     min_image_edge: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     max_image_edge: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    max_image_pixels: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     min_image_aspect: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     max_image_aspect: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     strengths: tuple[Literal["loose", "normal", "strong"], ...] = ()

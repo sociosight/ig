@@ -2,6 +2,9 @@ export type MediaKind = "text" | "image" | "video" | "audio";
 export type GenerationOperation = "text_to_image" | "image_to_image" | "reference_image_conditioning"
     | "multi_reference_conditioning" | "text_to_video" | "image_to_video" | "image_editing"
     | "inpainting" | "variation" | "upscale" | "text_to_speech" | "text_to_music" | "image_audio_to_video" | "audio_to_video" | "reference_to_video";
+export type ImageReferenceRole = "character" | "outfit" | "style" | "pose" | "composition"
+    | "environment" | "object" | "vehicle" | "previous_output";
+export type ReferenceStrength = "loose" | "normal" | "strong";
 export interface ReferenceInputSlot {
     name: string;
     media_types: MediaKind[];
@@ -10,13 +13,15 @@ export interface ReferenceInputSlot {
     min_count: number;
     max_count: number;
     max_bytes: number;
+    max_total_bytes?: number;
     min_image_edge?: number;
     max_image_edge?: number;
+    max_image_pixels?: number;
     min_image_aspect?: number;
     max_image_aspect?: number;
     exclusive_group?: string;
     prompt_label?: string;
-    strengths: ("loose" | "normal" | "strong")[];
+    strengths: ReferenceStrength[];
 }
 export interface TechnicalCapabilities {
     version: 1;
@@ -171,7 +176,7 @@ export type MediaGenerationRequest = {
     interface_level: InterfaceLevel;
     intent: { description: string };
     advanced?: { provider: string; model?: string };
-    references?: { artifact_id: string; role: string; strength?: "loose" | "normal" | "strong" }[];
+    references?: { artifact_id: string; role: string; strength?: ReferenceStrength }[];
 } & ({ media_type: "image"; output: ImageOutput } | { media_type: "video"; output: VideoOutput }
     | { media_type: "audio"; operation: "text_to_speech"; output: SpeechOptions }
     | { media_type: "audio"; operation: "text_to_music"; output: MusicOptions });

@@ -40,7 +40,7 @@ export function ArtifactPromptEditor({ draft, slots, onChange }: Props) {
             {draft.mentions.map(mention => { const details = mentionDetails(mention, draft.references);
                 const invalid = mentionErrors({ ...draft, mentions: [mention] }, slots).length > 0;
                 return <span className={`prompt-mention${invalid ? " invalid" : ""}`} key={mention.mention_id}>
-                    @{mention.display_label} · {details.role?.replaceAll("_", " ") ?? "Missing attachment"}{details.strength ? ` · ${details.strength}` : ""}
+                    @{mention.display_label} · {details.position ? `Reference ${details.position} · ${details.role?.replaceAll("_", " ")}` : "Missing attachment"}{details.strength ? ` · ${details.strength}` : ""}
                     {invalid ? " · check reference" : " · linked"}
                 </span>;
             })}

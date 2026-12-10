@@ -461,15 +461,12 @@ def execute_image_generation(
             user_id=user_id,
         )
 
-        resolved_request = (
-            build_resolved_image_request(
+        try:
+            resolved_request = build_resolved_image_request(
                 db,
                 input_data=normalized_input,
                 image_record=image_record,
             )
-        )
-
-        try:
             result = generate_image(
                 db,
                 tenant_id=image_record.tenant_id,

@@ -51,7 +51,7 @@ def build_reference_instructions(
         return ""
 
     instructions = [
-        "Reference images are provided."
+        "Reference images are numbered in the order provided."
     ]
 
     for index, reference in enumerate(
@@ -85,6 +85,14 @@ def build_reference_instructions(
                 "Preserve the important environmental "
                 "and location characteristics."
             ),
+            "object": (
+                "Preserve the object's recognizable shape, materials, "
+                "colors, and distinctive details."
+            ),
+            "vehicle": (
+                "Preserve the vehicle's silhouette, proportions, "
+                "livery, and distinctive features."
+            ),
             "previous_output": (
                 "Maintain visual continuity with "
                 "this previous output."
@@ -116,9 +124,7 @@ def build_reference_instructions(
             f"{strength_instruction}"
         )
 
-    return " ".join(
-        instructions
-    )
+    return "\n".join(instructions)
 
 def build_image_prompt(
     request: ResolvedImageRequest,
