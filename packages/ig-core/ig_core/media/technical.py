@@ -15,6 +15,17 @@ GenerationOperation = Literal[
 ]
 
 
+class ReferenceMetadata(BaseModel):
+    """An authorized source snapshot supplied by the host, without a locator."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    artifact_id: str = Field(min_length=1)
+    media_type: str | None = None
+    mime_type: str | None = None
+    size_bytes: int | None = None
+    width: int | None = None
+    height: int | None = None
+
+
 class ExecutionBehavior(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     mode: Literal["synchronous", "asynchronous"]

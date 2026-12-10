@@ -160,7 +160,19 @@ export type ModelSelectionPolicy =
 export interface ModelEligibility {
     candidate: ModelCandidate;
     eligible: boolean;
-    reasons: { code: string; message: string }[];
+    available?: boolean;
+    compatible?: boolean | null;
+    reasons: {
+        code: string;
+        message: string;
+        constraint?: {
+            field: string;
+            requested?: string | number | boolean;
+            minimum?: number;
+            maximum?: number;
+            allowed?: string[];
+        };
+    }[];
 }
 export interface SelectionSnapshot {
     policy: ModelSelectionPolicy;

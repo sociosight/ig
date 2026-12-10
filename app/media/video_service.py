@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.artifacts.storage.provider import artifact_store
 from app.media.model_governance import ModelGovernanceError, automatic_model_priority, model_policy, registered_model, resolve_model
+from ig_core.media.resolver import ExecutionRequirements, ModelAvailability, resolve_model_selection
 from ig_core.media.validation import MediaRequestValidationError, video_operation
 from app.media.providers.registry import VIDEO_PROVIDERS, create_video_provider, video_provider_registration
 from ig_core.providers.video import ResolvedVideoReference, VideoProviderConfigurationError
@@ -59,17 +60,36 @@ def resolve_video_selection(db: Session, request: MediaGenerationRequest, *, ten
             candidates.append((priority, name, model))
         except ModelGovernanceError as exc:
             errors.append(exc)
-    for _, name, model in sorted(candidates, key=lambda candidate: candidate[0]):
-        try:
-            validate_video_capabilities(request, name, model)
-            if user_id and request.references:
-                resolve_video_references(db, request, tenant_id=tenant_id, user_id=user_id, read_bytes=False,
-                                         provider=name, model=model)
-        except (MediaRequestValidationError, ModelGovernanceError, VideoProviderConfigurationError) as exc:
-            errors.append(exc)
-            continue
-        load_video_provider(db, tenant_id=tenant_id, provider=name, model=model)
-        return VideoSelection(name, model)
+    ordered = sorted(candidates, key=lambda candidate: candidate[0])
+    if user_id is None:
+        # Internal model nomination precedes a separate actor-scoped Artifact
+        # check. Keep the legacy call path usable without an actor snapshot.
+        for _, name, model in ordered:
+            try:
+                validate_video_capabilities(request, name, model)
+            except (MediaRequestValidationError, ModelGovernanceError, VideoProviderConfigurationError) as exc:
+                errors.append(exc)
+                continue
+            load_video_provider(db, tenant_id=tenant_id, provider=name, model=model)
+            return VideoSelection(name, model)
+    elif ordered:
+        from app.artifacts.references import scoped_reference_metadata
+
+        sources = scoped_reference_metadata(db, request.references, tenant_id=tenant_id, user_id=user_id)
+        available = [
+            ModelAvailability(provider=name, metadata=video_metadata(name, model),
+                configured=True, enabled=True, lifecycle_available=True, automatic_selection=True,
+                priority=(priority,), execution=ExecutionRequirements(modes=("asynchronous",), requires_polling=True))
+            for priority, name, model in ordered
+        ]
+        result = resolve_model_selection(request, available, references=sources, allow_unverified_references=True)
+        if result.selected:
+            selected = result.selected
+            load_video_provider(db, tenant_id=tenant_id, provider=selected.provider, model=selected.model)
+            return VideoSelection(selected.provider, selected.model)
+        errors.extend(MediaRequestValidationError(item.reasons[0].message, code=item.reasons[0].code,
+                                                  constraint=item.reasons[0].constraint)
+                      for item in result.evaluations if item.reasons)
     if errors:
         raise errors[0]
     raise VideoProviderConfigurationError("No enabled video provider/model is available for the request")

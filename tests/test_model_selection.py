@@ -47,6 +47,36 @@ class ModelSelectionTests(fixtures.VideoTestCase):
         self.assertEqual(self.preview()["selected"], Kling)
         self.http.assert_not_called()
 
+    def test_standalone_resolver_matches_established_ig_admission(self):
+        from app.media.providers.registry import VIDEO_PROVIDERS
+        from ig_core.media.resolver import ExecutionRequirements, ModelAvailability, resolve_model_selection
+        from ig_core.media.schemas import MediaGenerationRequest
+
+        self.kling()
+        models = tuple(ModelAvailability(provider=provider, metadata=metadata,
+            configured=provider in {"alibaba", "kling"}, enabled=metadata.enabled_by_default,
+            provider_enabled=True if provider in {"alibaba", "kling"} else None, lifecycle_available=True,
+            default_preference="explicit" if metadata.id == Alibaba["model"] else
+                               "default" if metadata.id == Kling["model"] else "none",
+            automatic_selection=provider in {"alibaba", "kling"} and metadata.automatic_selection,
+            priority=(0 if metadata.id == Alibaba["model"] else 2,),
+            execution=ExecutionRequirements(modes=("asynchronous",), requires_polling=True))
+            for provider, adapter in VIDEO_PROVIDERS.items() for metadata in adapter.CAPABILITIES.models)
+        for output, policy in (
+            ({}, None),
+            ({"resolution": "4k", "aspect_ratio": "21:9"}, None),
+            ({"duration_seconds": 45}, {"mode": "LOCKED", "candidates": [Alibaba]}),
+            ({}, {"mode": "PREFERRED", "candidates": [Kling, Alibaba]}),
+        ):
+            with self.subTest(output=output, policy=policy):
+                request = MediaGenerationRequest.model_validate({
+                    "media_type": "video", "intent": {"description": "Slow pan"}, "output": output,
+                    **({"selection_policy": policy} if policy else {}),
+                })
+                standalone = resolve_model_selection(request, models, references=()).model_dump(mode="json")
+                actual = self.preview(policy, output=output)
+                self.assertEqual(actual, standalone)
+
     def test_preferred_order_and_fallback(self):
         policy = {"mode": "PREFERRED", "candidates": [{"model": MODEL}, Alibaba]}
         result = self.preview(policy)

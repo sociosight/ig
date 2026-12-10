@@ -37,9 +37,19 @@ class ModelSelectionPolicy(SelectionContract):
         return self
 
 
+class CapabilityConstraint(SelectionContract):
+    """Technical field values only. Never include prompts or source identifiers."""
+    field: str
+    requested: str | int | float | bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    minimum: int | float | None = Field(default=None, exclude_if=lambda value: value is None)
+    maximum: int | float | None = Field(default=None, exclude_if=lambda value: value is None)
+    allowed: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+
 class EligibilityReason(SelectionContract):
     code: str
     message: str
+    constraint: CapabilityConstraint | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ModelEligibility(SelectionContract):

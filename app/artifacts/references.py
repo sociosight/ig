@@ -4,7 +4,8 @@ from hashlib import sha256
 from sqlalchemy import select
 from ig_storage import StorageRouter
 from app.db.models import Artifact
-from ig_core.media.reference_images import validate_image_dimensions
+from ig_core.media.reference_images import validate_reference_metadata
+from ig_core.media.technical import ReferenceMetadata
 from ig_core.media.validation import (
     MediaRequestValidationError, validate_reference_shape, validate_reference_sizes,
 )
@@ -25,6 +26,17 @@ def scoped_reference_artifacts(db, ids, *, tenant_id, user_id):
     ))} if ids else {}
 
 
+def artifact_reference_metadata(row):
+    return ReferenceMetadata(artifact_id=row.artifact_id, media_type=row.media_type, mime_type=row.mime_type,
+                             size_bytes=row.size_bytes, width=row.width, height=row.height)
+
+
+def scoped_reference_metadata(db, references, *, tenant_id, user_id):
+    rows = scoped_reference_artifacts(db, [ref.artifact_id for ref in references], tenant_id=tenant_id, user_id=user_id)
+    return tuple(artifact_reference_metadata(row) for row in rows.values()
+                 if row.cleanup_started_at is None and row.content_removed_at is None)
+
+
 def resolve_references(db, references, *, slots, tenant_id, user_id, store=None, read_bytes=False, rows=None,
                        max_total_reference_bytes=None, verify_checksum=False):
     selected = validate_reference_shape(references, slots)
@@ -38,10 +50,9 @@ def resolve_references(db, references, *, slots, tenant_id, user_id, store=None,
             raise MediaRequestValidationError("Reference artifact not found or not accessible")
         if row.cleanup_started_at is not None or row.content_removed_at is not None:
             raise MediaRequestValidationError("Reference artifact content was removed")
-        if row.media_type not in slot.media_types or row.mime_type not in slot.mime_types:
+        if row.media_type is None or row.mime_type is None:
             raise MediaRequestValidationError("Unsupported reference media or MIME type")
-        if row.media_type == "image" and row.width is not None and row.height is not None:
-            validate_image_dimensions(slot, row.width, row.height)
+        validate_reference_metadata(artifact_reference_metadata(row), slot)
         resolved.append((row, values, slot))
 
     validate_reference_sizes(((row.size_bytes, slot) for row, _, slot in resolved), max_total_reference_bytes)

@@ -67,21 +67,6 @@ def _validate_options(adapter, request: MediaGenerationRequest, model: str, conf
     )
 
 
-def _compatible(metadata, request: MediaGenerationRequest) -> bool:
-    controls, output = metadata.capabilities, request.output
-    return (
-        request.interface_level in metadata.supported_interface_levels
-        and (output.aspect_ratio is None or output.aspect_ratio in controls.aspect_ratios)
-        and output.quality in controls.quality_profiles and output.style in controls.styles
-        and controls.count.min <= output.count <= controls.count.max
-        and len(request.references) <= controls.max_references
-        and all(ref.role in controls.reference_roles and ref.strength in controls.reference_strengths
-                for ref in request.references)
-        and output.layout.type in controls.layout_types
-        and (output.layout.type != "panel_grid" or output.layout.panel_count in controls.panel_counts)
-    )
-
-
 def resolve_image_selection(db: Session, request: MediaGenerationRequest, *, tenant_id: str) -> MediaSelection:
     if request.media_type != "image":
         raise ImageProviderConfigurationError("Image routing requires an image request")
@@ -124,7 +109,7 @@ def resolve_image_selection(db: Session, request: MediaGenerationRequest, *, ten
                     validate_selected_model(adapter, row.config_json, "image", metadata.id)
                 except ModelGovernanceError:
                     continue
-                if purpose not in metadata.use_cases or not _compatible(metadata, request):
+                if purpose not in metadata.use_cases:
                     continue
                 try:
                     _validate_options(adapter, request, metadata.id, row.config_json)
