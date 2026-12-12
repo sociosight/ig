@@ -33,6 +33,13 @@ string enum. Successful requests still return a strictly validated
 | `json_parsing` | `invalid_output` for malformed JSON or non-JSON literals such as `NaN`. | Available envelope metadata. |
 | `output_validation` | `invalid_output` when the caller's Pydantic model rejects parsed JSON, including rejection by a custom field or model validator. | Available envelope metadata and bounded validation issues when Pydantic supplied structured errors. |
 
+The existing HTTP/API mapping checks credential errors (401 or
+`invalid_api_key`), rate or quota errors (429, `rate_limit_exceeded` or
+`insufficient_quota`), 408, model availability, 403, schema rejection,
+and generic 400 or 422 rejections, in that order. Remaining HTTP/API failures
+map to `provider_unavailable`. The provider error body is used only to select
+the existing category.
+
 Envelope metadata includes provider and requested model, actual model, response
 ID, HTTP status, response status, incomplete reason and available usage.
 `TextGenerationUsage` carries input, output, reasoning, cached input and total
@@ -85,3 +92,62 @@ The adapter still makes at most one provider invocation per call. It uses
 strict local schema validation with extra fields forbidden, the existing input,
 schema and token limits, an explicit deadline, zero SDK retries, no redirects
 or model fallback, and `store=False` and `background=False`.
+
+## Package delivery
+
+| Item | Pinned value |
+| --- | --- |
+| Package | `ig-core==0.12.0`, Python 3.11+ |
+| Dependency source commit | `0232ff0f471eaf0fcec68c7aada4e120dd4cb85a` |
+| Wheel | `ig_core-0.12.0-py3-none-any.whl` |
+| SHA-256 | `4d8582c23340d7caa434634e3313148be7542595410fdebbee7fd13cd2fe3857` |
+| Build tools | Python 3.13.5, uv 0.13.6, setuptools 84.2.1 |
+
+Use the delivered wheel from `dist/ig-core/0.12.0/` in the IG workspace.
+Copy it to the consumer's local package directory. From that directory,
+verify the checksum and install into the consumer's active environment.
+
+```sh
+printf '%s\n' '4d8582c23340d7caa434634e3313148be7542595410fdebbee7fd13cd2fe3857  ig_core-0.12.0-py3-none-any.whl' | sha256sum -c -
+python -m pip install ./ig_core-0.12.0-py3-none-any.whl 'openai==3.5.0'
+python -c 'from importlib.metadata import version; assert version("ig-core") == "0.12.0"'
+```
+
+For a source-pinned dependency, use the following PEP 508 requirement.
+
+```text
+ig-core @ git+https://github.com/sociosight/ig.git@0232ff0f471eaf0fcec68c7aada4e120dd4cb85a#subdirectory=packages/ig-core
+```
+
+To build the wheel from source, check out that exact commit in a clean IG
+checkout and run the following from its root with Python 3.13.5 and uv 0.13.6.
+
+```sh
+constraints_file=$(mktemp)
+printf '%s\n' 'setuptools==84.2.1' > "$constraints_file"
+SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD) uv build --python 3.13.5 --build-constraints "$constraints_file" --wheel --out-dir dist/ig-core/0.12.0 packages/ig-core
+rm "$constraints_file"
+```
+
+## Acceptance evidence
+
+- The delivered wheel passed `pip check` and all 72 core tests from an
+  isolated Python 3.13 environment using OpenAI SDK 3.5.0, Pydantic 2.14.1
+  and HTTPX2 2.16.0. The test process imported `ig_core` from site-packages
+  and had neither IG checkout on its import path. A second build from the
+  pinned source produced byte-identical wheel contents.
+- The 25 Structured Text tests cover strict success, field and model
+  validators, bounded validation issues, malformed JSON, missing output,
+  refusal, incomplete and pending generation, HTTP and transport errors,
+  malformed metadata, exception compatibility, and privacy across
+  serialization, tracebacks and transport logs. OpenAI calls used mocked
+  transports.
+- The repository wheel gate passed for `ig-core`, `ig-queue`, `ig-storage`
+  and the internal integration client. Backend discovery ran 720 tests with
+  53 skips and zero failures. The dependency lock check passed.
+- The frontend build and lint completed. Of 114 frontend tests, 109 passed.
+  The five browser failures reproduced on the starting Preview commit
+  `f0056a8dbffea094494cacc9d09a5587c8d581b9` in the member model-governance,
+  retention and tenant-settings tests and the speech playback test.
+- The three historical CastleWorld outcomes remain unattributed.
+  CastleWorld adoption and live provider acceptance are separate follow-ups.
