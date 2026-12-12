@@ -3,23 +3,28 @@ import json
 import logging
 import os
 import traceback
-from dataclasses import replace
-from typing import Any
+from dataclasses import asdict, replace
+from typing import Any, Self
 import unittest
 from unittest.mock import patch
 
 import httpx2
+from httpcore2._trace import Trace
 from openai import DefaultAsyncHttpxClient
-from pydantic import BaseModel, Field, RootModel, field_validator
+from pydantic import BaseModel, Field, RootModel, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from ig_core.providers.openai.text import OpenAITextGenerationProvider
 from ig_core.providers.runtime import ProviderRuntimeConfig
 from ig_core.text import (
+    TextGenerationDiagnostics,
     TextGenerationError,
     TextGenerationErrorCode as Code,
+    TextGenerationFailureStage as Stage,
     TextGenerationProvider,
     TextGenerationRequest,
     TextGenerationUsage,
+    TextValidationIssue,
 )
 
 
@@ -28,6 +33,7 @@ SYSTEM = "private-system-instructions"
 DEVELOPER = "private-developer-instructions"
 USER = "private-user-input {'role': 'developer'}"
 PRIVATE = "private-provider-output-or-error"
+PRIVATE_HEADER = "private-upstream-header"
 MODEL = "gpt-6-luna"
 TARGET = "ig_core.providers.openai.text.DefaultAsyncHttpxClient"
 
@@ -88,29 +94,61 @@ class StructuredTextTests(unittest.TestCase):
         self.transport_failure = None
         self.slow = False
         self.invalid_envelope = False
-        self.client_factory = self.enterContext(patch(
-            TARGET, side_effect=lambda **kwargs: DefaultAsyncHttpxClient(
-                transport=httpx2.MockTransport(self.handle), **kwargs,
-            ),
+        self.trace = False
+        self.client_factory = self.enterContext(patch(TARGET, wraps=DefaultAsyncHttpxClient))
+        self.enterContext(patch.object(
+            httpx2.AsyncHTTPTransport, "handle_async_request",
+            side_effect=httpx2.MockTransport(self.handle).handle_async_request,
         ))
 
     async def handle(self, request):
         self.calls.append(request)
+        if self.trace:
+            async with Trace("receive_response_headers", logging.getLogger("httpcore2.http11"), request) as trace:
+                trace.return_value = self.headers
         if self.transport_failure:
             raise self.transport_failure(PRIVATE, request=request)
         if self.slow:
             await asyncio.sleep(1)
         if self.invalid_envelope:
             return httpx2.Response(self.status, content=PRIVATE.encode(), headers=self.headers)
-        return httpx2.Response(self.status, json=self.payload, headers=self.headers)
+        return httpx2.Response(
+            self.status, json=self.payload, headers=self.headers,
+            extensions={"reason_phrase": PRIVATE_HEADER.encode()} if self.trace else None,
+        )
 
-    def assert_error(self, code, request=None):
+    def assert_error(self, code, stage, request=None):
+        before = len(self.calls)
         with self.assertRaises(TextGenerationError) as result:
             self.provider.generate(request or self.request)
         self.assertEqual(result.exception.code, code)
         self.assertEqual(str(result.exception), code.value)
         self.assertIsNone(result.exception.__context__)
+        self.assertIsNone(result.exception.__cause__)
+        self.assertEqual(result.exception.diagnostics.stage, stage)
+        self.assertLessEqual(len(self.calls) - before, 1)
         return result.exception
+
+    def assert_metadata(self, error, *, status="completed", reason=None):
+        details = error.diagnostics
+        self.assertEqual(
+            (details.provider, details.requested_model, details.actual_model, details.response_id),
+            ("openai", MODEL, "gpt-6-luna-snapshot", "resp_001"),
+        )
+        self.assertEqual(details.usage, TextGenerationUsage(12, 18, 30, 0, 7))
+        self.assertEqual((details.http_status, details.response_status, details.incomplete_reason), (200, status, reason))
+
+    def assert_no_envelope(self, error, *, status=None):
+        self.assertEqual(error.diagnostics, TextGenerationDiagnostics(
+            stage=error.diagnostics.stage, provider="openai", requested_model=MODEL, http_status=status,
+        ))
+
+    def test_legacy_error_constructor(self):
+        error = TextGenerationError(Code.INVALID_OUTPUT)
+        self.assertEqual(error.code, Code.INVALID_OUTPUT)
+        self.assertIsNone(error.diagnostics)
+        self.assertEqual(str(error), "invalid_output")
+        self.assertEqual(repr(error), "TextGenerationError('invalid_output')")
 
     def test_consumer_success_and_wire_contract(self):
         with patch.dict(os.environ, {"OPENAI_BASE_URL": "https://invalid.example/v1"}):
@@ -169,8 +207,83 @@ class StructuredTextTests(unittest.TestCase):
         ):
             with self.subTest(raw=raw):
                 self.payload = completed(raw)
-                self.assert_error(Code.INVALID_OUTPUT)
+                stage = Stage.JSON_PARSING if raw == "not json" or "NaN" in raw else Stage.OUTPUT_VALIDATION
+                self.assert_metadata(self.assert_error(Code.INVALID_OUTPUT, stage))
         self.assertEqual(len(self.calls), 9)
+
+    def test_custom_field_validator_keeps_declared_location(self):
+        self.payload = completed(json.dumps({
+            "entries": [{"label": "ok", "score": 2}], "note": PRIVATE,
+        }))
+        error = self.assert_error(Code.INVALID_OUTPUT, Stage.OUTPUT_VALIDATION)
+        self.assert_metadata(error)
+        self.assertEqual(error.diagnostics.validation_issues, (TextValidationIssue(("note",), "value_error"),))
+
+    def test_custom_model_validator_keeps_root_location_and_masks_custom_type(self):
+        class Review(Summary):
+            @model_validator(mode="after")
+            def reject(self) -> Self:
+                raise PydanticCustomError(PRIVATE, "rejected {secret}", {"secret": PRIVATE})
+
+        error = self.assert_error(Code.INVALID_OUTPUT, Stage.OUTPUT_VALIDATION, replace(self.request, output_schema=Review))
+        self.assert_metadata(error)
+        self.assertEqual(error.diagnostics.validation_issues, (TextValidationIssue((), "custom_error"),))
+
+    def test_unexpected_validator_exception_keeps_validation_failure(self):
+        class Review(Summary):
+            @model_validator(mode="after")
+            def reject(self) -> Self:
+                raise TypeError(PRIVATE)
+
+        error = self.assert_error(Code.INVALID_OUTPUT, Stage.OUTPUT_VALIDATION, replace(self.request, output_schema=Review))
+        self.assert_metadata(error)
+        self.assertEqual(error.diagnostics.validation_issues, ())
+
+    def test_nested_locations_are_bounded_and_unknown_keys_are_removed(self):
+        self.payload = completed(json.dumps({
+            "entries": [{"label": "ok", "score": "invalid", PRIVATE: {"label": PRIVATE}}] * 40,
+            "note": None,
+        }))
+        error = self.assert_error(Code.INVALID_OUTPUT, Stage.OUTPUT_VALIDATION)
+        self.assertCountEqual(error.diagnostics.validation_issues[:2], (
+            TextValidationIssue(("entries", 0, "score"), "int_type"),
+            TextValidationIssue(("entries", 0), "extra_forbidden"),
+        ))
+        self.assertEqual(len(error.diagnostics.validation_issues), 16)
+        self.assertNotIn(PRIVATE, json.dumps(asdict(error.diagnostics)))
+
+    def test_locations_truncate_at_field_length_depth_and_index_bounds(self):
+        long_alias = "field_" + "x" * 65
+
+        class Node(BaseModel):
+            child: "Node | None"
+            score: int
+
+        class Tree(BaseModel):
+            root: Node
+            entries: list[Entry]
+            aliased: int = Field(alias=long_alias)
+
+        root = {"child": None, "score": PRIVATE}
+        for _ in range(10):
+            root = {"child": root, "score": 2}
+        self.payload = completed(json.dumps({
+            "root": root,
+            "entries": [{"label": "ok", "score": 2}] * 4096 + [{"label": "ok", "score": PRIVATE}],
+            long_alias: PRIVATE,
+        }))
+        error = self.assert_error(Code.INVALID_OUTPUT, Stage.OUTPUT_VALIDATION, replace(self.request, output_schema=Tree))
+        self.assertCountEqual(error.diagnostics.validation_issues, (
+            TextValidationIssue(("root",) + ("child",) * 7, "int_type"),
+            TextValidationIssue(("entries",), "int_type"),
+            TextValidationIssue((), "int_type"),
+        ))
+
+    def test_missing_or_invalid_structured_output(self):
+        for parts in ([], [{"type": "output_text"}], [{"type": "output_text", "text": []}]):
+            with self.subTest(parts=parts):
+                self.payload["output"][1]["content"] = parts
+                self.assert_metadata(self.assert_error(Code.INVALID_OUTPUT, Stage.OUTPUT_EXTRACTION))
 
     def test_preflight_rejects_incompatible_schemas(self):
         class Mapping(BaseModel):
@@ -190,48 +303,83 @@ class StructuredTextTests(unittest.TestCase):
 
         for schema in (Mapping, Default, TupleItems, Unconstrained, UnhandledConstraint, RootModel[list[str]]):
             with self.subTest(schema=schema):
-                self.assert_error(Code.UNSUPPORTED_SCHEMA, replace(self.request, output_schema=schema))
+                self.assert_no_envelope(self.assert_error(
+                    Code.UNSUPPORTED_SCHEMA, Stage.SCHEMA_PREPARATION, replace(self.request, output_schema=schema),
+                ))
         with self.assertRaises(TextGenerationError) as result:
             replace(self.request, output_schema=dict)
         self.assertEqual(result.exception.code, Code.UNSUPPORTED_SCHEMA)
+        self.assertEqual(result.exception.diagnostics, TextGenerationDiagnostics(stage=Stage.REQUEST_VALIDATION))
         self.assertEqual(self.calls, [])
 
     def test_refusal_takes_precedence_over_invalid_text(self):
         self.payload = completed("not json")
         self.payload["output"][1]["content"].append({"type": "refusal", "refusal": PRIVATE})
-        self.assert_error(Code.REFUSED)
+        self.assert_metadata(self.assert_error(Code.REFUSED, Stage.PROVIDER_REFUSAL))
 
     def test_incomplete_precedes_parsing_a_partial_response(self):
         self.payload = completed('{"entries":')
         self.payload.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
-        self.assert_error(Code.INCOMPLETE_OUTPUT)
+        self.assert_metadata(
+            self.assert_error(Code.INCOMPLETE_OUTPUT, Stage.INCOMPLETE_GENERATION),
+            status="incomplete", reason="max_output_tokens",
+        )
         self.assertEqual(len(self.calls), 1)
 
     def test_incomplete_message_is_rejected_even_with_valid_json(self):
         self.payload["output"][1]["status"] = "incomplete"
-        self.assert_error(Code.INCOMPLETE_OUTPUT)
+        self.assert_metadata(self.assert_error(Code.INCOMPLETE_OUTPUT, Stage.INCOMPLETE_GENERATION))
 
     def test_rejects_tool_output_and_pending_responses(self):
         self.payload["output"].append({"type": "function_call"})
-        self.assert_error(Code.INVALID_OUTPUT)
-        self.payload = {"status": "queued"}
-        self.assert_error(Code.TIMEOUT_OR_UNCERTAIN)
+        self.assert_metadata(self.assert_error(Code.INVALID_OUTPUT, Stage.OUTPUT_EXTRACTION))
+        self.payload["status"] = "queued"
+        self.assert_metadata(
+            self.assert_error(Code.TIMEOUT_OR_UNCERTAIN, Stage.INCOMPLETE_GENERATION), status="queued",
+        )
 
     def test_missing_and_malformed_usage_are_unknown(self):
         for usage in (None, [], {"input_tokens": "12", "output_tokens": True, "total_tokens": -1,
                                  "input_tokens_details": "bad", "output_tokens_details": {"reasoning_tokens": 2.5}}):
             with self.subTest(usage=usage):
-                self.payload["usage"] = usage
+                if usage is None:
+                    self.payload.pop("usage")
+                else:
+                    self.payload["usage"] = usage
                 self.payload.pop("model", None)
                 self.payload.pop("id", None)
                 result = self.provider.generate(self.request)
                 self.assertEqual(result.usage, TextGenerationUsage())
                 self.assertIsNone(result.actual_model)
                 self.assertIsNone(result.response_id)
+                self.payload["output"] = []
+                failure = self.assert_error(Code.INVALID_OUTPUT, Stage.OUTPUT_EXTRACTION)
+                self.assertIsNone(failure.diagnostics.usage)
+                self.assertIsNone(failure.diagnostics.actual_model)
+                self.assertIsNone(failure.diagnostics.response_id)
+                self.payload = completed()
 
     def test_partial_usage_preserves_reported_zero(self):
-        self.payload["usage"] = {"input_tokens": 0, "output_tokens": 32}
+        self.payload["usage"] = {"input_tokens": 0, "output_tokens": 32, "total_tokens": True}
         self.assertEqual(self.provider.generate(self.request).usage, TextGenerationUsage(0, 32))
+        self.payload["output"] = []
+        error = self.assert_error(Code.INVALID_OUTPUT, Stage.OUTPUT_EXTRACTION)
+        self.assertEqual(error.diagnostics.usage, TextGenerationUsage(0, 32))
+
+    def test_malformed_metadata_preserves_malformed_envelope_failure(self):
+        self.payload.update(
+            status={"untrusted": PRIVATE}, model=API_KEY, id=PRIVATE,
+            usage={"input_tokens": 0, "output_tokens": 2**100},
+        )
+        error = self.assert_error(Code.INVALID_OUTPUT, Stage.RESPONSE_ENVELOPE)
+        self.assertEqual(error.diagnostics, TextGenerationDiagnostics(
+            stage=Stage.RESPONSE_ENVELOPE, provider="openai", requested_model=MODEL,
+            usage=TextGenerationUsage(input_tokens=0), http_status=200,
+        ))
+
+    def test_unknown_incomplete_reason_is_not_copied_or_treated_as_success(self):
+        self.payload["incomplete_details"] = {"reason": PRIVATE}
+        self.assert_metadata(self.assert_error(Code.INCOMPLETE_OUTPUT, Stage.INCOMPLETE_GENERATION))
 
     def test_configuration_and_bounds(self):
         for settings in (
@@ -242,6 +390,9 @@ class StructuredTextTests(unittest.TestCase):
             with self.subTest(settings=settings), self.assertRaises(TextGenerationError) as result:
                 OpenAITextGenerationProvider(replace(self.runtime, **settings))
             self.assertEqual(result.exception.code, Code.INVALID_REQUEST)
+            self.assertEqual(result.exception.diagnostics, TextGenerationDiagnostics(
+                stage=Stage.REQUEST_VALIDATION, provider="openai",
+            ))
 
         for fields in (
             {"user_input": " "}, {"user_input": "\ud800"}, {"user_input": "é" * 16385},
@@ -253,6 +404,7 @@ class StructuredTextTests(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(TextGenerationError) as result:
                 replace(self.request, **fields)
             self.assertEqual(result.exception.code, Code.INVALID_REQUEST)
+            self.assertEqual(result.exception.diagnostics, TextGenerationDiagnostics(stage=Stage.REQUEST_VALIDATION))
         self.assertEqual(self.calls, [])
         self.provider.generate(replace(
             self.request, user_input="é" * 16384, developer_instructions="a" * 8192,
@@ -280,45 +432,65 @@ class StructuredTextTests(unittest.TestCase):
                 self.status = status
                 self.headers = {"x-should-retry": "true", "location": "https://invalid.example"}
                 self.payload = {"error": {"message": f"{PRIVATE} {API_KEY}", "code": code, "param": param}}
-                self.assert_error(error)
+                self.assert_no_envelope(self.assert_error(error, Stage.PROVIDER_API), status=status)
                 self.assertEqual(len(self.calls), 1)
                 self.assertEqual(json.loads(self.calls[0].content)["model"], MODEL)
-        self.client_factory.assert_called_with(follow_redirects=False, trust_env=False)
+        self.assertIs(self.client_factory.call_args.kwargs["follow_redirects"], False)
+        self.assertIs(self.client_factory.call_args.kwargs["trust_env"], False)
 
     def test_provider_failure_and_invalid_envelope(self):
-        self.payload = {"status": "failed", "error": {"code": "server_error", "message": PRIVATE}}
-        self.assert_error(Code.PROVIDER_UNAVAILABLE)
+        self.payload.update(status="failed", error={"code": "server_error", "message": PRIVATE})
+        self.assert_metadata(self.assert_error(Code.PROVIDER_UNAVAILABLE, Stage.PROVIDER_API), status="failed")
+        self.payload = []
+        self.assert_no_envelope(self.assert_error(Code.INVALID_OUTPUT, Stage.RESPONSE_ENVELOPE), status=200)
         self.invalid_envelope = True
-        self.assert_error(Code.INVALID_OUTPUT)
-        self.assertEqual(len(self.calls), 2)
+        self.assert_no_envelope(self.assert_error(Code.INVALID_OUTPUT, Stage.RESPONSE_ENVELOPE), status=200)
+        self.assertEqual(len(self.calls), 3)
 
     def test_timeout_or_interrupted_connection_does_not_retry(self):
         for failure in (httpx2.ReadTimeout, httpx2.ReadError):
             with self.subTest(failure=failure):
                 self.calls.clear()
                 self.transport_failure = failure
-                self.assert_error(Code.TIMEOUT_OR_UNCERTAIN)
+                self.assert_no_envelope(self.assert_error(Code.TIMEOUT_OR_UNCERTAIN, Stage.PROVIDER_TRANSPORT))
                 self.assertEqual(len(self.calls), 1)
         self.calls.clear()
         self.transport_failure = None
         self.slow = True
-        self.assert_error(Code.TIMEOUT_OR_UNCERTAIN, replace(self.request, timeout_seconds=0.1))
+        self.assert_no_envelope(self.assert_error(
+            Code.TIMEOUT_OR_UNCERTAIN, Stage.PROVIDER_TRANSPORT, replace(self.request, timeout_seconds=0.1),
+        ))
         self.assertEqual(len(self.calls), 1)
 
     def test_sync_call_from_running_event_loop_is_rejected(self):
         async def invoke():
-            self.assert_error(Code.INVALID_REQUEST)
+            self.assert_no_envelope(self.assert_error(Code.INVALID_REQUEST, Stage.REQUEST_VALIDATION))
         asyncio.run(invoke())
         self.assertEqual(self.calls, [])
 
     def test_private_content_is_absent_from_reprs_errors_and_sdk_logs(self):
         self.payload = completed(json.dumps({"entries": [{"label": PRIVATE, "score": 2}], "note": None}))
-        with self.assertLogs("openai", level=logging.DEBUG) as logs:
+        self.headers = {"x-request-id": PRIVATE_HEADER, "x-other-header": PRIVATE_HEADER}
+        self.trace = True
+        with self.assertLogs(level=logging.DEBUG) as logs:
             result = self.provider.generate(self.request)
+            self.payload = completed(json.dumps({"entries": [], "note": PRIVATE}))
+            self.payload.update(model=PRIVATE, id=API_KEY)
+            error = self.assert_error(Code.INVALID_OUTPUT, Stage.OUTPUT_VALIDATION)
+            self.assertIsNone(error.diagnostics.actual_model)
+            self.assertIsNone(error.diagnostics.response_id)
+            try:
+                self.provider.generate(self.request)
+            except TextGenerationError as exc:
+                public_traceback = "".join(traceback.TracebackException.from_exception(exc, capture_locals=True).format())
+            else:
+                self.fail("Expected output validation to fail.")
             self.status = 401
             self.payload = {"error": {"code": "invalid_api_key", "message": f"{PRIVATE} {API_KEY}"}}
-            error = self.assert_error(Code.AUTHENTICATION_FAILED)
-        rendered = repr((self.runtime, self.provider, self.request, result, error))
-        rendered += "".join(logs.output) + "".join(traceback.format_exception(error))
-        for private in (API_KEY, SYSTEM, DEVELOPER, USER, PRIVATE):
+            rejected = self.assert_error(Code.AUTHENTICATION_FAILED, Stage.PROVIDER_API)
+        rendered = repr((self.runtime, self.provider, self.request, result, error, rejected))
+        rendered += json.dumps([asdict(error.diagnostics), asdict(rejected.diagnostics)])
+        rendered += "".join(logs.output) + public_traceback
+        self.assertTrue(any("receive_response_headers.complete" in line for line in logs.output))
+        for private in (API_KEY, SYSTEM, DEVELOPER, USER, PRIVATE, PRIVATE_HEADER):
             self.assertNotIn(private, rendered)

@@ -3,7 +3,9 @@
 import asyncio
 import json
 import re
+from dataclasses import replace
 
+import httpx2
 from openai import (
     APIConnectionError,
     APIStatusError,
@@ -13,13 +15,16 @@ from openai import (
 )
 from openai.lib._parsing._responses import type_to_text_format_param
 from openai.types.responses import EasyInputMessageParam, ResponseFormatTextConfigParam
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
+from ig_core._text_validation import validation_details
 from ig_core.providers.runtime import ProviderRuntimeConfig
 from ig_core.text import (
     Output,
+    TextGenerationDiagnostics,
     TextGenerationError,
     TextGenerationErrorCode as ErrorCode,
+    TextGenerationFailureStage as Stage,
     TextGenerationRequest,
     TextGenerationResult,
     TextGenerationUsage,
@@ -37,6 +42,11 @@ _SCHEMA_TYPES = {"object", "array", "string", "integer", "number", "boolean", "n
 _SCHEMA_FORMATS = {"date-time", "time", "date", "duration", "email", "hostname", "ipv4", "ipv6", "uuid"}
 _MODEL_ERRORS = {"model_not_found", "model_not_available", "model_not_supported", "unsupported_model"}
 _RATE_ERRORS = {"rate_limit_exceeded", "insufficient_quota"}
+_RESPONSE_STATUSES = {"completed", "incomplete", "cancelled", "queued", "in_progress", "failed"}
+_INCOMPLETE_REASONS = {"max_output_tokens", "content_filter"}
+_MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
+_OPENAI_MODEL_ID = re.compile(r"(?:gpt-[0-9]|chatgpt-|o[1-9])[a-zA-Z0-9_.-]*")
+_RESPONSE_ID = re.compile(r"resp_[a-zA-Z0-9_-]{1,123}")
 
 
 def _check_schema(node: dict) -> None:
@@ -60,7 +70,9 @@ def _check_schema(node: dict) -> None:
         _check_schema(node["items"])
 
 
-def _strict_format(schema: type[BaseModel]) -> ResponseFormatTextConfigParam:
+def _strict_format(
+    schema: type[BaseModel], diagnostics: TextGenerationDiagnostics,
+) -> ResponseFormatTextConfigParam:
     try:
         source = schema.model_json_schema()
         if source.get("type") != "object" or "anyOf" in source:
@@ -77,7 +89,7 @@ def _strict_format(schema: type[BaseModel]) -> ResponseFormatTextConfigParam:
         pass
     else:
         return format_
-    raise TextGenerationError(ErrorCode.UNSUPPORTED_SCHEMA)
+    raise TextGenerationError(ErrorCode.UNSUPPORTED_SCHEMA, replace(diagnostics, stage=Stage.SCHEMA_PREPARATION))
 
 
 def _error_code(status: int, code: object, param: object = None) -> ErrorCode:
@@ -108,7 +120,7 @@ def _object(value: object) -> dict:
 
 
 def _count(value: object) -> int | None:
-    return value if type(value) is int and value >= 0 else None
+    return value if type(value) is int and 0 <= value < 2**63 else None
 
 
 def _usage(value: object) -> TextGenerationUsage:
@@ -126,51 +138,104 @@ def _label(value: object) -> str | None:
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", value) else None
 
 
+def _allowed(value: object, values: set[str]) -> str | None:
+    return value if isinstance(value, str) and value in values else None
+
+
+def _model_id(value: str | None, api_key: str) -> str | None:
+    if value and _MODEL_ID.fullmatch(value) and api_key not in value and not value.startswith(("sk-", "sess-")):
+        return value
+    return None
+
+
+def _response_model(value: str | None, requested: str | None, api_key: str) -> str | None:
+    model = _model_id(value, api_key)
+    if model and (
+        _OPENAI_MODEL_ID.fullmatch(model)
+        or (requested and (model == requested or model.startswith(requested + "-")))
+    ):
+        return model
+    return None
+
+
+async def _redact_transport_trace(_event: str, info: dict) -> None:
+    # The SDK's HTTP transport logs trace arguments, including wire headers, at DEBUG.
+    info.clear()
+
+
+class _PrivateTextTransport(httpx2.AsyncHTTPTransport):
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        request.extensions["trace"] = _redact_transport_trace
+        response = await super().handle_async_request(request)
+        # HTTPX and the SDK log these upstream values outside the transport trace.
+        response.extensions.pop("reason_phrase", None)
+        response.headers.pop("x-request-id", None)
+        return response
+
+
 def _reject_json_constant(_: str) -> None:
     raise ValueError
 
 
-def _validated_data(response: dict, request: TextGenerationRequest[Output]) -> Output:
+def _validated_data(
+    response: dict, request: TextGenerationRequest[Output], schema: dict, diagnostics: TextGenerationDiagnostics,
+) -> Output:
     status = response.get("status")
     if status in ("incomplete", "cancelled") or response.get("incomplete_details") is not None:
-        raise TextGenerationError(ErrorCode.INCOMPLETE_OUTPUT)
+        raise TextGenerationError(ErrorCode.INCOMPLETE_OUTPUT, replace(diagnostics, stage=Stage.INCOMPLETE_GENERATION))
     if status in ("queued", "in_progress"):
-        raise TextGenerationError(ErrorCode.TIMEOUT_OR_UNCERTAIN)
+        raise TextGenerationError(ErrorCode.TIMEOUT_OR_UNCERTAIN, replace(diagnostics, stage=Stage.INCOMPLETE_GENERATION))
     if status == "failed" or response.get("error") is not None:
-        raise TextGenerationError(_error_code(0, _object(response.get("error")).get("code")))
+        raise TextGenerationError(
+            _error_code(0, _object(response.get("error")).get("code")), replace(diagnostics, stage=Stage.PROVIDER_API),
+        )
     if status != "completed" or not isinstance(response.get("output"), list):
-        raise TextGenerationError(ErrorCode.INVALID_OUTPUT)
+        raise TextGenerationError(ErrorCode.INVALID_OUTPUT, diagnostics)
 
+    extraction = replace(diagnostics, stage=Stage.OUTPUT_EXTRACTION)
     parts = []
     for item in response["output"]:
         item = _object(item)
         if item.get("type") == "reasoning":
             continue
         if item.get("type") != "message" or item.get("role") != "assistant" or not isinstance(item.get("content"), list):
-            raise TextGenerationError(ErrorCode.INVALID_OUTPUT)
+            raise TextGenerationError(ErrorCode.INVALID_OUTPUT, extraction)
         if item.get("status") in ("incomplete", "in_progress"):
-            raise TextGenerationError(ErrorCode.INCOMPLETE_OUTPUT)
+            raise TextGenerationError(ErrorCode.INCOMPLETE_OUTPUT, replace(diagnostics, stage=Stage.INCOMPLETE_GENERATION))
         parts.extend(_object(part) for part in item["content"])
 
     if any(part.get("type") == "refusal" for part in parts):
-        raise TextGenerationError(ErrorCode.REFUSED)
+        raise TextGenerationError(ErrorCode.REFUSED, replace(diagnostics, stage=Stage.PROVIDER_REFUSAL))
     if len(parts) != 1 or parts[0].get("type") != "output_text" or not isinstance(parts[0].get("text"), str):
-        raise TextGenerationError(ErrorCode.INVALID_OUTPUT)
+        raise TextGenerationError(ErrorCode.INVALID_OUTPUT, extraction)
+    raw = parts[0]["text"]
     try:
-        raw = parts[0]["text"]
         # Pydantic accepts non-JSON NaN and infinity literals even in strict mode.
+        raw.encode("utf-8")
         json.loads(raw, parse_constant=_reject_json_constant)
-        return request.output_schema.model_validate_json(raw, strict=True, extra="forbid")
-    except Exception:
-        # Caller validators may include private values in exception text.
-        pass
-    raise TextGenerationError(ErrorCode.INVALID_OUTPUT)
+    except (ValueError, RecursionError):
+        failure = replace(diagnostics, stage=Stage.JSON_PARSING)
+    else:
+        failure = replace(diagnostics, stage=Stage.OUTPUT_VALIDATION)
+        try:
+            return request.output_schema.model_validate_json(raw, strict=True, extra="forbid")
+        except ValidationError as exc:
+            invalid_json, issues = validation_details(exc, schema)
+            if invalid_json:
+                failure = replace(diagnostics, stage=Stage.JSON_PARSING)
+            else:
+                failure = replace(failure, validation_issues=issues)
+        except Exception:
+            # Caller validators may include private values in arbitrary exceptions.
+            pass
+    raise TextGenerationError(ErrorCode.INVALID_OUTPUT, failure)
 
 
 class OpenAITextGenerationProvider:
     """A synchronous caller interface bound to one server-configured model."""
 
     def __init__(self, runtime: ProviderRuntimeConfig):
+        diagnostics = TextGenerationDiagnostics(stage=Stage.REQUEST_VALIDATION, provider="openai")
         if (
             not isinstance(runtime, ProviderRuntimeConfig)
             or runtime.provider != "openai"
@@ -179,22 +244,31 @@ class OpenAITextGenerationProvider:
             or not isinstance(api_key := runtime.credentials.get("api_key"), str)
             or not re.fullmatch(r"[!-~]+", api_key)
         ):
-            raise TextGenerationError(ErrorCode.INVALID_REQUEST)
+            raise TextGenerationError(ErrorCode.INVALID_REQUEST, diagnostics)
         if not (model := _label(runtime.model)):
-            raise TextGenerationError(ErrorCode.INVALID_REQUEST)
+            raise TextGenerationError(ErrorCode.INVALID_REQUEST, diagnostics)
         self._model = model
         self._api_key = api_key
+        self._diagnostics = replace(diagnostics, requested_model=_model_id(model, api_key))
 
     def generate(self, request: TextGenerationRequest[Output]) -> TextGenerationResult[Output]:
         if not isinstance(request, TextGenerationRequest):
-            raise TextGenerationError(ErrorCode.INVALID_REQUEST)
+            raise TextGenerationError(ErrorCode.INVALID_REQUEST, self._diagnostics)
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             pass
         else:
-            raise TextGenerationError(ErrorCode.INVALID_REQUEST)
-        format_ = _strict_format(request.output_schema)
+            raise TextGenerationError(ErrorCode.INVALID_REQUEST, self._diagnostics)
+        try:
+            return self._generate(request)
+        except TextGenerationError as exc:
+            code, diagnostics = exc.code, exc.diagnostics
+        # Keep frames holding the raw response and request messages out of the public traceback.
+        raise TextGenerationError(code, diagnostics)
+
+    def _generate(self, request: TextGenerationRequest[Output]) -> TextGenerationResult[Output]:
+        format_ = _strict_format(request.output_schema, self._diagnostics)
         messages: list[EasyInputMessageParam] = []
         if request.system_instructions is not None:
             messages.append({"role": "system", "content": request.system_instructions})
@@ -202,14 +276,29 @@ class OpenAITextGenerationProvider:
             messages.append({"role": "developer", "content": request.developer_instructions})
         messages.append({"role": "user", "content": request.user_input})
 
-        response = asyncio.run(self._request(request, messages, format_))
+        response, http_status = asyncio.run(self._request(request, messages, format_))
+        actual_model = _label(response.get("model"))
+        response_id = _label(response.get("id"))
+        usage = _usage(response.get("usage"))
+        diagnostics = replace(
+            self._diagnostics,
+            stage=Stage.RESPONSE_ENVELOPE,
+            actual_model=_response_model(actual_model, self._diagnostics.requested_model, self._api_key),
+            response_id=response_id if (
+                response_id and _RESPONSE_ID.fullmatch(response_id) and self._api_key not in response_id
+            ) else None,
+            usage=usage if usage != TextGenerationUsage() else None,
+            response_status=_allowed(response.get("status"), _RESPONSE_STATUSES),
+            incomplete_reason=_allowed(_object(response.get("incomplete_details")).get("reason"), _INCOMPLETE_REASONS),
+            http_status=http_status,
+        )
         return TextGenerationResult(
-            data=_validated_data(response, request),
+            data=_validated_data(response, request, format_["schema"], diagnostics),
             provider="openai",
             requested_model=self._model,
-            actual_model=_label(response.get("model")),
-            response_id=_label(response.get("id")),
-            usage=_usage(response.get("usage")),
+            actual_model=actual_model,
+            response_id=response_id,
+            usage=usage,
         )
 
     async def _request(
@@ -217,7 +306,8 @@ class OpenAITextGenerationProvider:
         request: TextGenerationRequest[Output],
         messages: list[EasyInputMessageParam],
         format_: ResponseFormatTextConfigParam,
-    ) -> dict:
+    ) -> tuple[dict, int]:
+        http_status = None
         try:
             # A network phase timeout alone permits a slow response to run indefinitely.
             async with asyncio.timeout(request.timeout_seconds):
@@ -226,7 +316,11 @@ class OpenAITextGenerationProvider:
                     base_url=_OPENAI_URL,
                     max_retries=0,
                     timeout=request.timeout_seconds,
-                    http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False),
+                    http_client=DefaultAsyncHttpxClient(
+                        follow_redirects=False,
+                        trust_env=False,
+                        transport=_PrivateTextTransport(trust_env=False),
+                    ),
                 ) as client:
                     # SDK responses.parse eagerly parses even incomplete output. Use its
                     # strict Pydantic format and inspect the raw envelope before parsing.
@@ -238,15 +332,19 @@ class OpenAITextGenerationProvider:
                         store=False,
                         background=False,
                     )
+                    http_status = response.http_response.status_code
                     envelope = response.http_response.json()
         except (TimeoutError, APIConnectionError):
-            code = ErrorCode.TIMEOUT_OR_UNCERTAIN
+            code, stage = ErrorCode.TIMEOUT_OR_UNCERTAIN, Stage.PROVIDER_TRANSPORT
         except APIStatusError as exc:
-            code = _error_code(exc.status_code, exc.code, exc.param)
+            http_status = exc.status_code
+            code, stage = _error_code(http_status, exc.code, exc.param), Stage.PROVIDER_API
         except OpenAIError:
-            code = ErrorCode.PROVIDER_UNAVAILABLE
-        except ValueError:
-            code = ErrorCode.INVALID_OUTPUT
+            code, stage = ErrorCode.PROVIDER_UNAVAILABLE, Stage.PROVIDER_TRANSPORT
+        except (ValueError, RecursionError):
+            code, stage = ErrorCode.INVALID_OUTPUT, Stage.RESPONSE_ENVELOPE
         else:
-            return _object(envelope)
-        raise TextGenerationError(code)
+            if isinstance(envelope, dict):
+                return envelope, http_status
+            code, stage = ErrorCode.INVALID_OUTPUT, Stage.RESPONSE_ENVELOPE
+        raise TextGenerationError(code, replace(self._diagnostics, stage=stage, http_status=http_status))

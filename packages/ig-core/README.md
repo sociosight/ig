@@ -36,7 +36,7 @@ are persisted. Keep credentials and endpoints in trusted application configurati
 
 From the repository root, build with `uv build --wheel packages/ig-core`.
 Install the resulting wheel into the consumer's environment. The IG backend
-pins `ig-core==0.11.0` to the checkout's package directory in `uv.lock`.
+pins `ig-core==0.12.0` to the checkout's package directory in `uv.lock`.
 Use the [local dependency sync procedure](../../docs/local-development.md#sync-extracted-python-packages)
 after package source changes. The package wheel gate imports the speech interface
 and adapter from site-packages outside the checkout. It also exercises the
@@ -103,6 +103,12 @@ from `ig_core.text`. Construct
 `output_schema`. The synchronous `generate(request)` call returns the
 validated model instance as `result.data` and provider, model, response ID,
 and token usage metadata.
+
+From 0.12.0, `TextGenerationError.diagnostics` can carry a
+`TextGenerationFailureStage`, available provider usage and identifiers, and
+bounded `TextValidationIssue` entries. These types live in `ig_core.text`.
+Existing handlers can continue branching on `error.code`, and
+`str(error)` still returns the category. See [IG#0026B release and migration](../../docs/ig-0026b-structured-text-diagnostics.md).
 
 See [IG#0026 structured text](../../docs/ig-0026-structured-text.md) for a
 complete invocation, wheel installation, supported schema subset, execution

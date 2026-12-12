@@ -10,7 +10,6 @@ from uuid import uuid4
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 import httpx2
-from openai import DefaultAsyncHttpxClient
 
 from tests.test_media_job_contracts import MediaJobTestCase, app, get_current_user, set_provider_config
 from app.db.models import TenantMembership
@@ -49,8 +48,10 @@ class TextLabTests(MediaJobTestCase):
                 self.at_transport(request)
             return httpx2.Response(self.provider_status, json=self.payload)
 
-        self.enterContext(patch("ig_core.providers.openai.text.DefaultAsyncHttpxClient",
-            side_effect=lambda **kw: DefaultAsyncHttpxClient(transport=httpx2.MockTransport(transport), **kw)))
+        self.enterContext(patch.object(
+            httpx2.AsyncHTTPTransport, "handle_async_request",
+            side_effect=httpx2.MockTransport(transport).handle_async_request,
+        ))
         self.configure()
 
     def configure(self, *, enabled=True, models=(LUNA, TERRA), default=None):

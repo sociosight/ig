@@ -8,7 +8,8 @@ with the caller.
 
 IG#0026A adds a governed model catalog and Generation Lab while preserving this
 explicit Python interface. See [IG#0026A](ig-0026a-text-generation-lab.md) for
-recommended defaults, host enablement, and the current wheel build.
+recommended defaults and host enablement. See [IG#0026B](ig-0026b-structured-text-diagnostics.md)
+for the current wheel and failure diagnostics.
 
 ## Install the wheel
 
@@ -85,8 +86,8 @@ organization data controls still apply with `store=false`. [OpenAI data controls
 ## Error handling
 
 Catch `TextGenerationError` and branch on `exc.code`. Log the stable category
-with your own correlation ID. The error carries a sanitized category and
-message. Keep raw prompts, generated content and keys out of application logs.
+with your own correlation ID. Version 0.12.0 adds optional `exc.diagnostics`
+with a failure stage and any available safe provider metadata. [Diagnostic contract](ig-0026b-structured-text-diagnostics.md)
 
 | Error code | Meaning |
 | --- | --- |

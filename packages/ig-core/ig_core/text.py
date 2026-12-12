@@ -28,11 +28,58 @@ class TextGenerationErrorCode(StrEnum):
     TIMEOUT_OR_UNCERTAIN = "timeout_or_uncertain"
 
 
-class TextGenerationError(Exception):
-    """A stable category that carries no upstream error body or private data."""
+class TextGenerationFailureStage(StrEnum):
+    REQUEST_VALIDATION = "request_validation"
+    SCHEMA_PREPARATION = "schema_preparation"
+    PROVIDER_TRANSPORT = "provider_transport"
+    PROVIDER_API = "provider_api"
+    RESPONSE_ENVELOPE = "response_envelope"
+    PROVIDER_REFUSAL = "provider_refusal"
+    INCOMPLETE_GENERATION = "incomplete_generation"
+    OUTPUT_EXTRACTION = "output_extraction"
+    JSON_PARSING = "json_parsing"
+    OUTPUT_VALIDATION = "output_validation"
 
-    def __init__(self, code: TextGenerationErrorCode):
+
+@dataclass(frozen=True)
+class TextGenerationUsage:
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class TextValidationIssue:
+    """A bounded schema location and a machine-readable validation error type."""
+
+    location: tuple[str | int, ...]
+    type: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class TextGenerationDiagnostics:
+    """Operational metadata for one failed attempt."""
+
+    stage: TextGenerationFailureStage
+    provider: str | None = None
+    requested_model: str | None = None
+    actual_model: str | None = None
+    response_id: str | None = None
+    usage: TextGenerationUsage | None = None
+    response_status: str | None = None
+    incomplete_reason: str | None = None
+    http_status: int | None = None
+    validation_issues: tuple[TextValidationIssue, ...] = ()
+
+
+class TextGenerationError(Exception):
+    """A stable category with optional operational diagnostics."""
+
+    def __init__(self, code: TextGenerationErrorCode, diagnostics: TextGenerationDiagnostics | None = None):
         self.code = code
+        self.diagnostics = diagnostics
         super().__init__(code.value)
 
 
@@ -67,18 +114,15 @@ class TextGenerationRequest(Generic[Output]):
             or type(self.timeout_seconds) not in (int, float)
             or not 0 < self.timeout_seconds <= MAX_TIMEOUT_SECONDS
         ):
-            raise TextGenerationError(TextGenerationErrorCode.INVALID_REQUEST)
+            raise TextGenerationError(
+                TextGenerationErrorCode.INVALID_REQUEST,
+                TextGenerationDiagnostics(stage=TextGenerationFailureStage.REQUEST_VALIDATION),
+            )
         if not isinstance(self.output_schema, type) or not issubclass(self.output_schema, BaseModel):
-            raise TextGenerationError(TextGenerationErrorCode.UNSUPPORTED_SCHEMA)
-
-
-@dataclass(frozen=True)
-class TextGenerationUsage:
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    total_tokens: int | None = None
-    cached_input_tokens: int | None = None
-    reasoning_tokens: int | None = None
+            raise TextGenerationError(
+                TextGenerationErrorCode.UNSUPPORTED_SCHEMA,
+                TextGenerationDiagnostics(stage=TextGenerationFailureStage.REQUEST_VALIDATION),
+            )
 
 
 @dataclass(frozen=True)
