@@ -31,7 +31,7 @@ This is the living milestone and acceptance register for IG (AI Media Generation
 
 | ID | Milestone | State | Next action / acceptance |
 | --- | --- | --- | --- |
-| IG#0026C | Structured Text capacity and transport reliability | Implemented in `ig-core==0.13.0`. | Explicit budgets up to 128,000 where supported and native transport redaction. CastleWorld adoption and live acceptance are separate. [Release and upgrade](ig-0026c-structured-text-capacity.md) |
+| IG#0026C | Structured Text capacity and transport reliability | TECH_PASS in `ig-core==0.13.0`. | Explicit budgets up to 128,000 where supported and native transport redaction. CastleWorld adoption and live acceptance are separate. [Release and upgrade](ig-0026c-structured-text-capacity.md) |
 | IG#0026A | Text model governance and Generation Lab | TECH_PASS in `ig-core==0.11.0`; hosted acceptance pending. | Luna recommendation, tenant opt-in and default overrides, standalone resolution and synchronous Text Lab. [Contract and acceptance](ig-0026a-text-generation-lab.md) |
 | IG#0026B | Structured Text failure diagnostics and usage | Technical acceptance in `ig-core==0.12.0`. CastleWorld adoption pending. | Stable failure stages, sanitized validation issues and available usage on rejected output. [Release, acceptance and consumer handoff](ig-0026b-structured-text-diagnostics.md) |
 | IG#0026 (`IG-TEXT-001`) | Reusable structured LLM text generation | TECH_PASS, published in `ig-core==0.8.0`, handed off to CastleWorld. Live provider acceptance pending. | Standalone OpenAI Responses adapter with strict Structured Outputs, local validation, bounded execution, normalized errors and usage. [Contract, installation and acceptance](ig-0026-structured-text.md) |
