@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import logging
 import re
+from contextvars import ContextVar
 from dataclasses import replace
 
 import httpx2
@@ -18,6 +20,7 @@ from openai.types.responses import EasyInputMessageParam, ResponseFormatTextConf
 from pydantic import BaseModel, ValidationError
 
 from ig_core._text_validation import validation_details
+from ig_core.providers.openai.text_models import OPENAI_TEXT_MODELS
 from ig_core.providers.runtime import ProviderRuntimeConfig
 from ig_core.text import (
     Output,
@@ -28,6 +31,7 @@ from ig_core.text import (
     TextGenerationRequest,
     TextGenerationResult,
     TextGenerationUsage,
+    TextValidationIssue,
 )
 
 _OPENAI_URL = "https://api.openai.com/v1"
@@ -47,6 +51,8 @@ _INCOMPLETE_REASONS = {"max_output_tokens", "content_filter"}
 _MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 _OPENAI_MODEL_ID = re.compile(r"(?:gpt-[0-9]|chatgpt-|o[1-9])[a-zA-Z0-9_.-]*")
 _RESPONSE_ID = re.compile(r"resp_[a-zA-Z0-9_-]{1,123}")
+_PRIVATE_TRANSPORT_LOGS = ContextVar("private_text_transport_logs", default=False)
+_TRACE_EVENT = re.compile(r"[a-z0-9_]+\.(?:started|complete|failed)")
 
 
 def _check_schema(node: dict) -> None:
@@ -158,14 +164,27 @@ def _response_model(value: str | None, requested: str | None, api_key: str) -> s
     return None
 
 
-async def _redact_transport_trace(_event: str, info: dict) -> None:
-    # The SDK's HTTP transport logs trace arguments, including wire headers, at DEBUG.
-    info.clear()
+def _redact_transport_log(record: logging.LogRecord) -> bool:
+    if not _PRIVATE_TRANSPORT_LOGS.get():
+        return True
+    # Trace callbacks can share their argument dictionaries with the network
+    # operation. Strip values at the logger before any handlers see the record.
+    event = record.getMessage().partition(" ")[0]
+    if not _TRACE_EVENT.fullmatch(event):
+        return False
+    record.msg, record.args = event, ()
+    record.exc_info = record.exc_text = record.stack_info = None
+    return True
+
+
+# Logger filters run on the emitting logger, including when it has its own
+# handlers. The context flag covers connect, body reads and client cleanup.
+for _name in ("connection", "http11", "http2", "proxy", "socks"):
+    logging.getLogger(f"httpcore2.{_name}").addFilter(_redact_transport_log)
 
 
 class _PrivateTextTransport(httpx2.AsyncHTTPTransport):
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
-        request.extensions["trace"] = _redact_transport_trace
         response = await super().handle_async_request(request)
         # HTTPX and the SDK log these upstream values outside the transport trace.
         response.extensions.pop("reason_phrase", None)
@@ -248,12 +267,18 @@ class OpenAITextGenerationProvider:
         if not (model := _label(runtime.model)):
             raise TextGenerationError(ErrorCode.INVALID_REQUEST, diagnostics)
         self._model = model
+        self._model_metadata = next((metadata for metadata in OPENAI_TEXT_MODELS if metadata.id == model), None)
         self._api_key = api_key
         self._diagnostics = replace(diagnostics, requested_model=_model_id(model, api_key))
 
     def generate(self, request: TextGenerationRequest[Output]) -> TextGenerationResult[Output]:
         if not isinstance(request, TextGenerationRequest):
             raise TextGenerationError(ErrorCode.INVALID_REQUEST, self._diagnostics)
+        model = self._model_metadata
+        if model is not None and not model.supports_output_tokens(request.max_output_tokens):
+            issue_type = "greater_than_equal" if request.max_output_tokens < model.min_output_tokens else "less_than_equal"
+            issue = TextValidationIssue(("max_output_tokens",), issue_type)
+            raise TextGenerationError(ErrorCode.INVALID_REQUEST, replace(self._diagnostics, validation_issues=(issue,)))
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -308,6 +333,7 @@ class OpenAITextGenerationProvider:
         format_: ResponseFormatTextConfigParam,
     ) -> tuple[dict, int]:
         http_status = None
+        private_logs = _PRIVATE_TRANSPORT_LOGS.set(True)
         try:
             # A network phase timeout alone permits a slow response to run indefinitely.
             async with asyncio.timeout(request.timeout_seconds):
@@ -347,4 +373,6 @@ class OpenAITextGenerationProvider:
             if isinstance(envelope, dict):
                 return envelope, http_status
             code, stage = ErrorCode.INVALID_OUTPUT, Stage.RESPONSE_ENVELOPE
+        finally:
+            _PRIVATE_TRANSPORT_LOGS.reset(private_logs)
         raise TextGenerationError(code, replace(self._diagnostics, stage=stage, http_status=http_status))

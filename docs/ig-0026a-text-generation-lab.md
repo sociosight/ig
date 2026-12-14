@@ -10,13 +10,14 @@ schemas and economic policy.
 
 | Provider | Model ID | Native Structured Outputs | IG output token bounds | Recommendation |
 | --- | --- | --- | --- | --- |
-| OpenAI | `gpt-6-luna` | Yes, Responses API | 16–4096 | Default when enabled and no application default is set |
-| OpenAI | `gpt-6.1-terra` | Yes, Responses API | 16–4096 | Enable and select explicitly or set as the application default |
+| OpenAI | `gpt-6-luna` | Yes, Responses API | 16–128,000 | Default when enabled and no application default is set |
+| OpenAI | `gpt-6.1-terra` | Yes, Responses API | 16–128,000 | Enable and select explicitly or set as the application default |
 
 Both entries declare the `text_generation` operation. The provider documents a
-128,000 output-token ceiling for each. The lower bounds shown above are the
-structured engine's per-request budgets, including any reasoning tokens. Both
-entries are currently listed without a sunset date in the model reference.
+128,000 output-token ceiling for each. IG Core 0.13.0 exposes the documented
+maximums in `OPENAI_TEXT_MODELS` and uses the Responses minimum of 16.
+The caller's budget includes reasoning tokens. Both entries are currently
+listed without a sunset date in the model reference.
 [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)
 [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra)
 
@@ -29,14 +30,8 @@ billing are evaluated separately by the host or provider.
 
 ## Python contract and installation
 
-Use Python 3.11 or newer. At the IG#0026A release commit, build the wheel from
-the repository root. Install it in the consumer's environment.
-
-```sh
-uv build --wheel --out-dir dist packages/ig-core
-python -m pip install /absolute/path/to/ig/dist/ig_core-0.11.0-py3-none-any.whl
-python -c 'from importlib.metadata import version; assert version("ig-core") == "0.11.0"'
-```
+Use Python 3.11 or newer. Install the current private wheel in the consumer's
+environment. [IG#0026C release and upgrade](ig-0026c-structured-text-capacity.md)
 
 | Public import path | Exports |
 | --- | --- |
@@ -122,7 +117,10 @@ Submission fields are `task_instructions`, optional `user_input`, optional
 validated `text` field of a server-owned schema. JSON returns the validated
 object. Unknown fields are rejected. The JSON document is limited to 256 KiB.
 Task instructions are limited to 4,096 UTF-8 bytes and context to 28,656 bytes.
-The model budget is 16–4096 output tokens, default 1024. Provider I/O has a
+The default budget is 1,024 output tokens. Explicit budgets follow the model
+bounds supplied by capabilities. Text Lab rejects an unsupported budget as
+`invalid_request` with `OUTPUT_TOKENS_UNSUPPORTED` in the decision reasons.
+Provider I/O has a
 1–45 second timeout, default 30 seconds. The 45-second cap leaves time for
 admission and response on Preview's Vercel Functions. [Function duration](https://vercel.com/docs/functions/configuring-functions/duration)
 

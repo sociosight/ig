@@ -98,6 +98,7 @@ class TextLabTests(MediaJobTestCase):
         self.configure(default=TERRA)
         lookup = self.client.get(CAPS)
         self.assertEqual((lookup.json()["default_model"], lookup.json()["default_source"]), (TERRA, "application"))
+        self.assertEqual(lookup.json()["limits"]["default_timeout_seconds"], 30)
         self.assertEqual(lookup.headers["cache-control"], "no-store")
         self.assertNotIn(CREDENTIAL, lookup.text)
         response = self.post(user_input="user context")
@@ -111,6 +112,7 @@ class TextLabTests(MediaJobTestCase):
         call, = self.calls
         self.assertEqual(call.headers["authorization"], "Bearer " + CREDENTIAL)
         wire = json.loads(call.content)
+        self.assertEqual(wire["max_output_tokens"], 1024)
         self.assertTrue(wire["text"]["format"]["strict"])
         self.assertFalse(wire["store"])
         self.assertEqual([message["role"] for message in wire["input"]], ["developer", "user"])
@@ -120,16 +122,21 @@ class TextLabTests(MediaJobTestCase):
 
     def test_explicit_alternative_and_structured_schema(self):
         self.payload["output"][0]["content"][0]["text"] = '{"summary":"ok","key_points":["a","b"]}'
-        result = self.post(model=TERRA, mode="json", schema_id="summary")
+        catalog = self.client.get(CAPS).json()
+        self.assertEqual({model["max_output_tokens"] for model in catalog["models"]}, {128000})
+        self.assertEqual(catalog["limits"]["max_timeout_seconds"], 45)
+        result = self.post(model=TERRA, mode="json", schema_id="summary", max_output_tokens=128000)
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()["output"], {"summary": "ok", "key_points": ["a", "b"]})
-        self.assertEqual(json.loads(self.calls[0].content)["model"], TERRA)
+        wire = json.loads(self.calls[0].content)
+        self.assertEqual((wire["model"], wire["max_output_tokens"]), (TERRA, 128000))
 
     def test_invalid_request_limits_and_unknown_fields_are_redacted(self):
         for fields in (
             {"task_instructions": "é" * (MAX_TASK_BYTES // 2 + 1)},
             {"user_input": "é" * (MAX_CONTEXT_BYTES // 2 + 1)},
-            {"task_instructions": " "}, {"max_output_tokens": 15}, {"max_output_tokens": 4097},
+            {"task_instructions": " "}, {"max_output_tokens": 15}, {"max_output_tokens": 128001},
+            {"max_output_tokens": 131072}, {"max_output_tokens": "128000"}, {"max_output_tokens": True},
             {"timeout_seconds": MAX_TIMEOUT + 1}, {"timeout_seconds": True},
             {"mode": "json"}, {"schema_id": "summary"}, {"developer_instructions": PRIVATE},
             {"schema_id": PRIVATE}, {"endpoint": PRIVATE},

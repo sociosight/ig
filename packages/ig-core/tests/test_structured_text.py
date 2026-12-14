@@ -4,6 +4,8 @@ import logging
 import os
 import traceback
 from dataclasses import asdict, replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from typing import Any, Self
 import unittest
 from unittest.mock import patch
@@ -15,6 +17,7 @@ from pydantic import BaseModel, Field, RootModel, field_validator, model_validat
 from pydantic_core import PydanticCustomError
 
 from ig_core.providers.openai.text import OpenAITextGenerationProvider
+from ig_core.providers.openai.text_models import OPENAI_TEXT_MODELS
 from ig_core.providers.runtime import ProviderRuntimeConfig
 from ig_core.text import (
     TextGenerationDiagnostics,
@@ -34,6 +37,7 @@ DEVELOPER = "private-developer-instructions"
 USER = "private-user-input {'role': 'developer'}"
 PRIVATE = "private-provider-output-or-error"
 PRIVATE_HEADER = "private-upstream-header"
+PRIVATE_EXCEPTION = "private-transport-exception"
 MODEL = "gpt-6-luna"
 TARGET = "ig_core.providers.openai.text.DefaultAsyncHttpxClient"
 
@@ -151,6 +155,7 @@ class StructuredTextTests(unittest.TestCase):
         self.assertEqual(repr(error), "TextGenerationError('invalid_output')")
 
     def test_consumer_success_and_wire_contract(self):
+        self.assertEqual((self.request.max_output_tokens, self.request.timeout_seconds), (1024, 30))
         with patch.dict(os.environ, {"OPENAI_BASE_URL": "https://invalid.example/v1"}):
             result = self.provider.generate(self.request)
         self.assertEqual(result.data, Summary(entries=[Entry(label="harbor", score=2)], note=None))
@@ -180,6 +185,39 @@ class StructuredTextTests(unittest.TestCase):
         self.assertIs(schema["$defs"]["Entry"]["additionalProperties"], False)
         self.assertEqual(schema["$defs"]["Entry"]["properties"]["score"]["minimum"], 1)
         self.assertEqual(schema["$defs"]["Entry"]["properties"]["label"]["minLength"], 2)
+
+    def test_explicit_output_budgets_reach_openai_and_preserve_actual_usage(self):
+        for budget in (1024, 4096, 32768, 65536, 128000):
+            with self.subTest(budget=budget):
+                self.calls.clear()
+                result = self.provider.generate(replace(self.request, max_output_tokens=budget))
+                call, = self.calls
+                body = json.loads(call.content)
+                self.assertEqual(body["max_output_tokens"], budget)
+                self.assertNotIn("reasoning", body)
+                self.assertEqual(result.usage, TextGenerationUsage(12, 18, 30, 0, 7))
+
+    def test_catalog_lower_limit_is_rejected_locally_and_never_clamped(self):
+        luna, terra = OPENAI_TEXT_MODELS
+        limited = luna.model_copy(update={"max_output_tokens": 32768})
+        with patch("ig_core.providers.openai.text.OPENAI_TEXT_MODELS", (limited, terra)):
+            self.provider = OpenAITextGenerationProvider(self.runtime)
+            error = self.assert_error(
+                Code.INVALID_REQUEST, Stage.REQUEST_VALIDATION, replace(self.request, max_output_tokens=32769),
+            )
+            self.assertEqual(error.diagnostics, TextGenerationDiagnostics(
+                stage=Stage.REQUEST_VALIDATION, provider="openai", requested_model=MODEL,
+                validation_issues=(TextValidationIssue(("max_output_tokens",), "less_than_equal"),),
+            ))
+            self.assertEqual(self.calls, [])
+            self.provider.generate(replace(self.request, max_output_tokens=32768))
+            self.assertEqual(json.loads(self.calls[-1].content)["max_output_tokens"], 32768)
+
+            snapshot = f"{MODEL}-uncatalogued"
+            provider = OpenAITextGenerationProvider(replace(self.runtime, model=snapshot))
+            provider.generate(replace(self.request, max_output_tokens=128000))
+            body = json.loads(self.calls[-1].content)
+            self.assertEqual((body["model"], body["max_output_tokens"]), (snapshot, 128000))
 
     def test_either_instruction_role_and_configured_model(self):
         for absent in ("system_instructions", "developer_instructions"):
@@ -330,6 +368,37 @@ class StructuredTextTests(unittest.TestCase):
         self.payload["output"][1]["status"] = "incomplete"
         self.assert_metadata(self.assert_error(Code.INCOMPLETE_OUTPUT, Stage.INCOMPLETE_GENERATION))
 
+    def test_reasoning_only_budget_exhaustion_preserves_large_usage(self):
+        for budget, input_tokens in ((1024, 3247), (128000, 65536)):
+            with self.subTest(budget=budget):
+                self.payload.update(
+                    status="incomplete", incomplete_details={"reason": "max_output_tokens"},
+                    output=[{"type": "reasoning"}],
+                    usage={
+                        "input_tokens": input_tokens, "output_tokens": budget,
+                        "total_tokens": input_tokens + budget,
+                        "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens_details": {"reasoning_tokens": budget},
+                    },
+                )
+                failure = self.assert_error(
+                    Code.INCOMPLETE_OUTPUT, Stage.INCOMPLETE_GENERATION,
+                    replace(self.request, max_output_tokens=budget),
+                )
+                self.assertEqual(failure.diagnostics, TextGenerationDiagnostics(
+                    stage=Stage.INCOMPLETE_GENERATION, provider="openai", requested_model=MODEL,
+                    actual_model="gpt-6-luna-snapshot", response_id="resp_001", http_status=200,
+                    response_status="incomplete", incomplete_reason="max_output_tokens",
+                    usage=TextGenerationUsage(input_tokens, budget, input_tokens + budget, 0, budget),
+                ))
+
+    def test_content_filter_is_distinguished_from_budget_exhaustion(self):
+        self.payload.update(status="incomplete", incomplete_details={"reason": "content_filter"})
+        self.assert_metadata(
+            self.assert_error(Code.INCOMPLETE_OUTPUT, Stage.INCOMPLETE_GENERATION),
+            status="incomplete", reason="content_filter",
+        )
+
     def test_rejects_tool_output_and_pending_responses(self):
         self.payload["output"].append({"type": "function_call"})
         self.assert_metadata(self.assert_error(Code.INVALID_OUTPUT, Stage.OUTPUT_EXTRACTION))
@@ -398,7 +467,9 @@ class StructuredTextTests(unittest.TestCase):
             {"user_input": " "}, {"user_input": "\ud800"}, {"user_input": "é" * 16385},
             {"system_instructions": "a" * 8193}, {"developer_instructions": []},
             {"system_instructions": None, "developer_instructions": None},
-            {"max_output_tokens": 15}, {"max_output_tokens": 4097}, {"max_output_tokens": True},
+            {"max_output_tokens": 15}, {"max_output_tokens": 0}, {"max_output_tokens": -1},
+            {"max_output_tokens": 128001}, {"max_output_tokens": 131072}, {"max_output_tokens": True},
+            {"max_output_tokens": 1024.0}, {"max_output_tokens": "1024"}, {"max_output_tokens": None},
             {"timeout_seconds": 0}, {"timeout_seconds": 61}, {"timeout_seconds": float("nan")},
         ):
             with self.subTest(fields=fields), self.assertRaises(TextGenerationError) as result:
@@ -408,9 +479,9 @@ class StructuredTextTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.provider.generate(replace(
             self.request, user_input="é" * 16384, developer_instructions="a" * 8192,
-            max_output_tokens=4096, timeout_seconds=60,
+            max_output_tokens=128000, timeout_seconds=60,
         ))
-        self.assertEqual(json.loads(self.calls[0].content)["max_output_tokens"], 4096)
+        self.assertEqual(json.loads(self.calls[0].content)["max_output_tokens"], 128000)
 
     def test_http_errors_do_not_retry_or_fall_back(self):
         cases = (
@@ -494,3 +565,86 @@ class StructuredTextTests(unittest.TestCase):
         self.assertTrue(any("receive_response_headers.complete" in line for line in logs.output))
         for private in (API_KEY, SYSTEM, DEVELOPER, USER, PRIVATE, PRIVATE_HEADER):
             self.assertNotIn(private, rendered)
+
+
+class StructuredTextLoopbackTests(unittest.TestCase):
+    def setUp(self):
+        self.received = []
+        self.malformed_response = False
+        fixture = self
+
+        class Endpoint(BaseHTTPRequestHandler):
+            def log_message(self, _format, *_args):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                fixture.received.append((self.path, self.headers.get_all("Authorization"), json.loads(body)))
+                if fixture.malformed_response:
+                    self.wfile.write(f"HTTP/1.1 200 OK\r\n{PRIVATE_EXCEPTION}\r\n\r\n".encode())
+                    return
+                raw = json.dumps(completed(json.dumps({
+                    "entries": [{"label": PRIVATE, "score": 2}], "note": None,
+                }))).encode()
+                self.send_response(200, PRIVATE_HEADER)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("x-request-id", PRIVATE_HEADER)
+                self.send_header("x-test-private", PRIVATE_HEADER)
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        # Only the destination changes. The SDK, HTTPX2 and HTTPCore2 all use
+        # their actual connection and wire code with a synthetic bearer token.
+        self.enterContext(patch("ig_core.providers.openai.text._OPENAI_URL",
+                                f"http://127.0.0.1:{server.server_port}/v1"))
+        self.provider = OpenAITextGenerationProvider(ProviderRuntimeConfig("openai", {"api_key": API_KEY}, MODEL))
+        self.request = TextGenerationRequest(
+            user_input=USER, output_schema=Summary, system_instructions=SYSTEM,
+            developer_instructions=DEVELOPER, max_output_tokens=128000, timeout_seconds=3,
+        )
+
+    def assert_one_authorized_request(self):
+        (path, authorization, body), = self.received
+        self.assertEqual(path, "/v1/responses")
+        self.assertEqual(authorization, [f"Bearer {API_KEY}"])
+        self.assertEqual(body["max_output_tokens"], 128000)
+        self.assertEqual([message["content"] for message in body["input"]], [SYSTEM, DEVELOPER, USER])
+        self.assertNotIn("reasoning", body)
+
+    def test_real_transport_preserves_arguments_and_redacts_started_and_completed_events(self):
+        with self.assertLogs(level=logging.DEBUG) as logs:
+            result = self.provider.generate(self.request)
+            logging.getLogger("httpcore2.connection").debug("connect_tcp.started unrelated_trace_value")
+        self.assert_one_authorized_request()
+        self.assertEqual(result.data.entries, [Entry(label=PRIVATE, score=2)])
+        self.assertEqual(result.usage, TextGenerationUsage(12, 18, 30, 0, 7))
+        self.assertIn("DEBUG:httpcore2.connection:connect_tcp.started", logs.output)
+        self.assertIn("DEBUG:httpcore2.connection:connect_tcp.complete", logs.output)
+        self.assertIn("DEBUG:httpcore2.http11:receive_response_headers.complete", logs.output)
+        self.assertIn("DEBUG:httpcore2.connection:connect_tcp.started unrelated_trace_value", logs.output)
+        self.assert_private_values_absent(logs.output)
+
+    def test_real_transport_redacts_failed_events_and_does_not_retry(self):
+        self.malformed_response = True
+        with self.assertLogs(level=logging.DEBUG) as logs, self.assertRaises(TextGenerationError) as failure:
+            self.provider.generate(self.request)
+        self.assert_one_authorized_request()
+        self.assertEqual(failure.exception.code, Code.TIMEOUT_OR_UNCERTAIN)
+        self.assertEqual(failure.exception.diagnostics, TextGenerationDiagnostics(
+            stage=Stage.PROVIDER_TRANSPORT, provider="openai", requested_model=MODEL,
+        ))
+        self.assertIsNone(failure.exception.__context__)
+        self.assertIn("DEBUG:httpcore2.http11:receive_response_headers.failed", logs.output)
+        self.assert_private_values_absent(logs.output + [str(failure.exception), repr(failure.exception.diagnostics)])
+
+    def assert_private_values_absent(self, lines):
+        rendered = "\n".join(lines)
+        for value in (API_KEY, SYSTEM, DEVELOPER, USER, PRIVATE, PRIVATE_HEADER, PRIVATE_EXCEPTION):
+            self.assertNotIn(value, rendered)

@@ -9,18 +9,13 @@ with the caller.
 IG#0026A adds a governed model catalog and Generation Lab while preserving this
 explicit Python interface. See [IG#0026A](ig-0026a-text-generation-lab.md) for
 recommended defaults and host enablement. See [IG#0026B](ig-0026b-structured-text-diagnostics.md)
-for the current wheel and failure diagnostics.
+for failure diagnostics.
 
 ## Install the wheel
 
-Check out the IG#0026 release commit from `sociosight/ig`. Run the build from
-the repository root, then install into the consumer's Python 3.11+ environment.
-
-```sh
-uv build --wheel --out-dir dist packages/ig-core
-python -m pip install /absolute/path/to/ig/dist/ig_core-0.8.0-py3-none-any.whl
-python -c 'from importlib.metadata import version; assert version("ig-core") == "0.8.0"'
-```
+Install the current `ig-core==0.13.0` private wheel into the consumer's Python
+3.11+ environment. The checksum, source pin and build instructions are in
+[IG#0026C release and upgrade](ig-0026c-structured-text-capacity.md).
 
 The transport contract was verified with OpenAI Python SDK `3.5.0`, the
 version pinned by IG. The wheel declares `openai>=3.5,<4` and
@@ -47,17 +42,24 @@ documents `gpt-6-luna` as a supported option. [Model documentation](https://deve
 | `user_input` | Nonblank UTF-8 text, up to 32 KiB |
 | `system_instructions`, `developer_instructions` | At least one supplied. Each supplied value is nonblank UTF-8 text up to 8 KiB. |
 | `output_schema` | Caller-owned Pydantic v2 `BaseModel` class. The serialized format is capped at 16 KiB. |
-| `max_output_tokens` | Integer 16–4096, default 1024. Includes reasoning tokens where applicable. |
+| `max_output_tokens` | Integer 16–128,000, default 1024, subject to the selected model's catalog limits. Includes reasoning and other non-visible generated tokens where applicable. |
 | `timeout_seconds` | Positive number up to 60 seconds, default 30. Applies to provider I/O. |
 
 Keep creator input in `user_input`. Keep the key, model, privileged
 instructions, schema and budget in trusted application code or configuration.
+The OpenAI adapter submits the exact budget and leaves reasoning effort to the
+provider. A known model's narrower bounds produce `invalid_request` at
+`request_validation` before provider I/O. For an uncatalogued model ID supplied
+directly by a trusted caller, IG checks the package bounds and OpenAI checks the
+model's capabilities. The governed resolver and Text Lab require registration.
+[Model capability contract](ig-0026a-text-generation-lab.md#models-and-resolution)
 
 `TextGenerationResult` provides `data`, `provider`, `requested_model`,
 `actual_model`, `response_id` and `usage`. The usage fields are
 `input_tokens`, `output_tokens`, `total_tokens`, `cached_input_tokens` and
 `reasoning_tokens`. Missing or malformed metadata is `None`. A reported
-zero stays zero.
+zero stays zero. Reported output usage includes generated tokens used for
+reasoning and other non-visible output. [OpenAI Responses reference](https://developers.openai.com/api/reference/resources/responses/methods/create)
 
 ## Schema and execution behavior
 
@@ -80,7 +82,9 @@ with the caller's Pydantic model in strict mode. This preserves the distinction
 between truncation and malformed complete output. Extra fields are rejected.
 There are zero SDK retries, automatic redirects or fallback models. A timeout or
 interrupted connection may leave a billable provider execution, so handle it
-as an uncertain outcome. OpenAI's abuse-monitoring retention and any applicable
+as an uncertain outcome. A large budget can outlast the 60-second deadline.
+Workloads requiring substantially longer operation need future durable execution.
+OpenAI's abuse-monitoring retention and any applicable
 organization data controls still apply with `store=false`. [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data)
 
 ## Error handling

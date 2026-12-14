@@ -28,6 +28,9 @@ class TextModelMetadata(SelectionContract):
     def candidate(self) -> ModelCandidate:
         return ModelCandidate(provider=self.provider, model=self.id)
 
+    def supports_output_tokens(self, tokens: int) -> bool:
+        return self.min_output_tokens <= tokens <= self.max_output_tokens
+
 
 class TextModelAvailability(SelectionContract):
     metadata: TextModelMetadata
@@ -67,7 +70,7 @@ def evaluate_text_models(
             technical.append(EligibilityReason(code="STRUCTURED_OUTPUT_UNSUPPORTED", message="Native Structured Outputs are required.",
                 constraint=CapabilityConstraint(field="structured_outputs", requested=True)))
         tokens = requirements.max_output_tokens
-        if tokens is not None and not model.min_output_tokens <= tokens <= model.max_output_tokens:
+        if tokens is not None and not model.supports_output_tokens(tokens):
             technical.append(EligibilityReason(code="OUTPUT_TOKENS_UNSUPPORTED",
                 message=f"Maximum output tokens must be between {model.min_output_tokens} and {model.max_output_tokens}.",
                 constraint=CapabilityConstraint(field="max_output_tokens", requested=tokens,

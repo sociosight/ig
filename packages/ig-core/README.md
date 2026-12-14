@@ -36,11 +36,14 @@ are persisted. Keep credentials and endpoints in trusted application configurati
 
 From the repository root, build with `uv build --wheel packages/ig-core`.
 Install the resulting wheel into the consumer's environment. The IG backend
-pins `ig-core==0.12.0` to the checkout's package directory in `uv.lock`.
+pins `ig-core==0.13.0` to the checkout's package directory in `uv.lock`.
+For the private wheel checksum and exact source pin, see
+[IG#0026C release and upgrade](../../docs/ig-0026c-structured-text-capacity.md).
 Use the [local dependency sync procedure](../../docs/local-development.md#sync-extracted-python-packages)
 after package source changes. The package wheel gate imports the speech interface
 and adapter from site-packages outside the checkout. It also exercises the
-structured text adapter against mocked OpenAI Responses.
+structured text adapter against mocked OpenAI Responses and a loopback
+endpoint using the actual OpenAI SDK and HTTP transport.
 
 ## Runtime dependencies
 
@@ -103,6 +106,12 @@ from `ig_core.text`. Construct
 `output_schema`. The synchronous `generate(request)` call returns the
 validated model instance as `result.data` and provider, model, response ID,
 and token usage metadata.
+
+Explicit output budgets range from 16 to 128,000 in 0.13.0. The adapter
+enforces declared bounds for catalogued model IDs and submits the exact budget.
+Other explicit model IDs use the package bounds and provider validation.
+The defaults are 1,024 tokens and 30 seconds, with a 60-second provider I/O
+ceiling. Output usage includes reasoning and other non-visible generated tokens.
 
 From 0.12.0, `TextGenerationError.diagnostics` can carry a
 `TextGenerationFailureStage`, available provider usage and identifiers, and

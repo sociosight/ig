@@ -1,5 +1,8 @@
 # IG#0026B Structured Text failure diagnostics and usage
 
+For the current wheel, native transport correction and wider output budget, see
+[IG#0026C release and upgrade](ig-0026c-structured-text-capacity.md).
+
 The CastleWorld consumer pins `f23daf18513b78337133896055cf57e1601bff1e`
 (`ig-core==0.10.0`). The starting `vercel-preview` commit
 `f0056a8dbffea094494cacc9d09a5587c8d581b9` added Text Lab and model

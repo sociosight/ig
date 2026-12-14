@@ -46,7 +46,20 @@ class TextModelTests(unittest.TestCase):
         self.assertIn("MODEL_SUNSET", reasons)
         self.assertIn("OPERATION_UNSUPPORTED", reasons)
         self.assertEqual(reasons["OUTPUT_TOKENS_UNSUPPORTED"]["constraint"],
-                         {"field": "max_output_tokens", "requested": 3, "minimum": 16, "maximum": 4096})
+                         {"field": "max_output_tokens", "requested": 3, "minimum": 16, "maximum": 128000})
+
+    def test_output_caps_and_lower_model_limit_do_not_trigger_fallback(self):
+        self.assertEqual((self.luna.max_output_tokens, self.terra.max_output_tokens), (128000, 128000))
+        self.assertEqual(resolve_text_model(self.host, TextRequirements(max_output_tokens=128000)).selected,
+                         self.luna.candidate)
+        limited = self.luna.model_copy(update={"max_output_tokens": 32768})
+        models = (self.host[0].model_copy(update={"metadata": limited}), self.host[1])
+        decision = resolve_text_model(models, TextRequirements(max_output_tokens=32769))
+        self.assertIsNone(decision.selected)
+        self.assertEqual(decision.reason, "OUTPUT_TOKENS_UNSUPPORTED")
+        self.assertTrue(decision.evaluations[1].eligible)
+        constraint = decision.rejected[0].reasons[0].constraint
+        self.assertEqual((constraint.requested, constraint.maximum), (32769, 32768))
 
     def test_ambiguous_unqualified_model_never_selects(self):
         other = self.host[0].model_copy(update={"metadata": self.luna.model_copy(update={"provider": "other"})})
