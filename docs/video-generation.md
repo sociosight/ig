@@ -112,3 +112,6 @@ five-minute bounded recovery, cancellation, error codes and rollout requirements
 Validation now consumes the selected model declaration at submission, worker and
 adapter boundaries. Existing Artifact lineage, eager previews and retention remain
 shared with image generation.
+
+## Planned provider addition: Seedance (19 December 2026)
+See [Seedance provider integration plan](seedance-integration-plan.md). Implement through the existing tenant-aware async generation contract, capability validation, cost metering and artifact lifecycle. Planned / not active; verify official ModelArk offerings and actual credentials before enablement. Easy auto-routes only operational capabilities; explicit Advanced selection requires validation and no silent substitution.
