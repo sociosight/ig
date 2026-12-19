@@ -1691,3 +1691,6 @@ The frontend still requires work and currently is limited to current-tenant func
 Tenant-admin model controls and the adapter-owned OpenAI image catalog are documented
 in [model catalog and governance](docs/openai-model-catalog.md) and
 [Tenant Settings](docs/tenant-settings.md).
+
+## Provider roadmap (19 December 2026)
+[Seedance API integration plan](docs/seedance-integration-plan.md) — planned, subject to verified capability, account entitlement and rate-card validation. No production activation or paid call in this documentation change.
